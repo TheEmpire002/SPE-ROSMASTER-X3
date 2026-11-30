@@ -1015,6 +1015,13 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Result:** Stitching tested on the Pi with a real Orbbec image (12 synthetic headings): order and direction right, 0.27 s, 2322 × 342 px, no black gaps after cropping. The turning sequence itself has not run on the robot yet.
 - **Open:** Test on the floor: are the seams small with the measured headings, does exposure jump between shots.
 
+### 23.11.2026 – Healthbot from a point on the map: find the person in the area, eye contact, nudge at the legs (Marlon, with Claude)
+- **What:** On the `/map` page „🧍 Person prüfen“ plus a tap on the map starts a healthbot check there. The robot drives there by map, looks for the person only within 1.5 m of the point, turns its face towards them while the camera tilt keeps eye contact, and nudges them at the legs if they stay motionless and do not answer.
+- **Why:** Until now `health_check` only knew points in the odometry frame (dead reckoning, drifts over longer drives) and picked any person in view. With the map we already have, the operator can say "check the person over there" directly.
+- **Change:** new optional field `rahmen: "karte"` for `health_check` (existing meaning unchanged) and `POST /api/mapping/person` (same checks as a goal drive). `GET /api/mapping/ortung` gets `healthbot` (point, area, drive), the page draws the area and the route; „Fahrt abbrechen“ also ends the check. Healthbot: drives by map (arrives early when blocked close enough, new `blocked_enough_m` in `Homing.start`), filters people by their map position (lidar distance in their direction + map pose), turns until the face keypoints are centred (`HEALTH_FACE_S`), aims at knees/ankles before each nudge and measures the distance there in a narrow lidar window (`HEALTH_NUDGE_AT_LEGS`, `HEALTH_LEG_HALF_DEG`), falls back to the body centre without visible legs, goes home by map. The camera tilt follows the person under check and holds still while the healthbot watches for movement (a moving camera would look like the person moving).
+- **Result:** `Marlon/health/test_health.py` has new cases: map frame (by map there and back, face, legs, tilt hold), person outside the area is ignored, start refused without map pose/point, and the tilt hold itself; all health cases pass. In the mock the endpoint refuses without a confident pose, starts after „Hier stehe ich“, refuses a second start, and „Fahrt abbrechen“ ends the check.
+- **Open:** Try on the robot with a person on the floor: does the leg aiming hit the legs (camera vs. lidar offset), is 1.5 m a good area radius, and does eye contact work with the tilt servo.
+
 ---
 
 ### 23.11.2026 – Telegram messaging (Copilot)
@@ -1340,3 +1347,86 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Analysis:** The left gap is wide enough (passable with 39 cm to both sides, the trail through it had at least 34 cm), and the planning grid had it open. On the map of that moment the left route cost 33, the chosen one 72, so the search itself was wrong. Cause: A* estimates the remaining price as the plain distance, assuming every cell costs at least 1. Cells on the breadcrumb trail cost only half (`BREADCRUMB_COST_FACTOR`), so the estimate was too high, and A* is then no longer sure to find the cheapest route: it heads for the goal and settles for the first one that gets there.
 - **Fix:** The estimate is scaled by the cheapest drivable cell (`path_planning.py`, `Grid.search`), so it never exceeds the true price.
 - **Check:** On a frozen copy of the current map with the robot's trail, 39 random routes against an exact reference search (Dijkstra): before 38 of 39 worse than optimal, on average 14 % more expensive, at worst 58 %; after none. 18 instead of 11 ms per plan on the pc. Navigation tests (map, detour, breadcrumbs, maneuver, explorer, explorer simulation) pass.
+### 23.11.2026 – Choose saved maps on /map and the healthbot page (Marlon, with Claude)
+
+- **What:** On `/map` a dropdown under „Karte nutzen“ picks one of the saved maps (replaces the list at the bottom). The healthbot page gets a dropdown above its map: without map (odometry), the map in use, or a saved map. With a map chosen it shows the map pose, and a tap plus „Zum Ziel fahren & prüfen“ starts the check in the map frame (`rahmen: "karte"`).
+- **Why:** The user wants to pick from the existing maps directly, and on the healthbot page the check should use the map instead of drifting odometry.
+- **Result:** No server change, only the two pages (they use `GET /api/mapping/maps`, `POST /api/mapping/laden` and `state.karte`). Checked in the mock: a saved test map shows up, loads, and the state carries its name, pose and `sicher`; both pages serve the dropdown; JS syntax checked with node.
+- **Open:** Try it in the browser on the robot (the robot currently runs `feat/object-detection`, the change is on `zustandserkennung`).
+
+### 24.11.2026 – Healthbot page reworked: map like /map, live condition view merged, no alarm for quiet sitting (Marlon, with Claude)
+
+- **What:** Three changes to the healthbot.
+  - **Map:** the healthbot page draws its map with the same code as `/map` (new `webapp/mapview.js`): the whole chosen map, x to the right, y up, pose, start, search area and drive from `/api/mapping/ortung`. A line above the map names what is shown. In the map frame a tap sets either the person's place or „Hier stehe ich“. Starting a check in the map frame uses `POST /api/mapping/person`, the same entry as tapping a person on `/map`.
+  - **Reused modules:** a check started in the map frame (also over the WebSocket) goes through `MapControl.check_person`. Healthbot drives by map use the breadcrumb corridor of the goal drives, and the robot drives back to where the check started. The obstacle guard, homing and person detection stay as they were; nothing is re-implemented in the healthbot.
+  - **One page:** the page „Zustandserkennung“ (`/zustand`) is now part of the healthbot page: sections „Zustand live“, „Wache“, „Erkennung“ and „Modellvergleich“, with a switch „Live-Erkennung“. The camera image shows all people, and during a check the judged person is marked. `/zustand` only redirects, and the start-page button is gone.
+  - **Posture:** the assessment now has a posture: liegt, zusammengesackt, sitzt, steht or aufrecht. Someone sitting or standing still is no longer rated „regungslos“.
+- **Why:**
+  - The healthbot map did not show the chosen map. It was drawn rotated and cut around the robot, so it looked nothing like `/map`.
+  - Two pages for one feature were confusing.
+  - A photo from the robot showed a person sitting quietly at a desk on an office chair (torso about 79°, head above the shoulders), and the „Bewegung“ sign was red. Sitting still must not count as a warning sign.
+- **Result:**
+  - All tests pass (27/28; test_telegram only fails locally because the markdown package is missing).
+  - New posture test in `test_health.py`.
+  - Checked in the mock: `/healthbot` serves, `/zustand` redirects, the map payload and ortung match, and a map goal starts the check and drives there by map.
+  - JS syntax checked with node.
+  - The photo was assessed and deleted. Now: „ruhig, sitzt aufrecht (kein Warnzeichen)“.
+- **Open:** Try it in the browser on the robot (it currently runs `feat/object-detection`, the change is on `zustandserkennung`).
+
+### 24.11.2026 – Healthbot after the robot test: area search, several people, answers, fetching help (Marlon, with Claude)
+
+- **What:**
+  - **Area search:** if nobody lying is seen from where it arrived, the robot drives to viewpoints on a circle around the spot (new `health/search.py`) and looks again, e.g. around a table.
+  - **Several people:** the person on the floor is chosen over someone sitting or standing (`pick_patient`), instead of the largest box.
+  - **Nudging:** slumped people get nudged too; closing in is faster and never slower than the motors can start.
+  - **Answers:** „ja / mir geht es gut“ to „Geht es Ihnen gut?“ means responsive, „nein / schlecht / Schmerzen“ means alarm without nudging.
+  - **Fetching help:** after the alarm it searches the mapped area for an upright person, asks them to follow („Bitte folgen Sie mir“), checks with the rear lidar that they follow and leads them to the victim. If nobody follows or nobody is found, it falls back to home and alarm music.
+  - **Faster:** healthbot drives at 0.35 m/s (was the slow homing speed), search turns 0.5 rad/s.
+  - **Robustness:** a sentence lost to a speaker dropout is said again; a short drive dropout pauses the check instead of ending it.
+- **Why:** In the robot test a person behind a table was not found, the robot spoke to someone sitting behind the lying person, nobody was nudged, answers to „Geht es Ihnen gut?“ changed nothing, the robot was slow, and it did not fetch help.
+- **Result:** All healthbot cases pass, including new ones for every point above (lying preferred, hidden person, answers, speaker dropout, drive lost, helper follows / does not follow / nobody there). Full suite 27/28; test_telegram only fails locally (markdown package missing).
+- **Open:** Try it on the robot. The test ran on `feat/3d-surfaces`; the robot needs `zustandserkennung`. Following is detected only by the lidar behind the robot, so a wall or a chair behind it also counts as „follows“.
+
+### 24.11.2026 – Healthbot after the second robot test: helper search, nudging, map drives (Marlon, with Claude)
+
+- **What:**
+  - **Helper search:** the person on the floor can no longer become the helper. A helper must look upright over several frames, stand away from the victim, and must not be in the victim's direction. With a map the robot first drives away from the victim, then looks. If the chosen helper turns out wrong or is lost, it searches on instead of standing still.
+  - **Nudging:** a single missing lidar scan no longer ends the approach; it estimates the distance from the way driven for up to 3 s.
+  - **Map drives:** a jump in the lidar picture no longer ends the drive ("hochgehoben"); it stops, finds its pose again and goes on (up to 3 times). Goals in or behind walls move to the nearest drivable spot (up to 1.5 m).
+  - **Battery:** the speed is halved only when the battery stays low for 6 s.
+- **Why:** In the second robot test the robot took the lying person (the tester) as the helper and then did nothing, did not nudge (the approach ended at the first missing scan, 0.7 m before the person), map drives ended early, and the robot drove at half speed because one voltage dip below 11.1 V at start-up switched on the battery throttle.
+- **Result:** New tests for all points (ghost helper where the victim lies, lidar gaps while nudging, search points away from the victim, goal snap behind a wall, battery dip). Healthbot, map, odometry and detour tests pass; full suite as before except test_telegram (local markdown package missing).
+- **Open:** Try it on the robot. Making the map page more interactive is the next step.
+
+### 24.11.2026 – Interactive map page (Marlon, with Claude)
+
+- **What:**
+  - **Tap menu:** a tap on the map opens a small menu at that spot: „Hierhin fahren“, „Person hier prüfen“, „Hier stehe ich“. No need to pick a mode on the right first; the buttons there still work.
+  - **Aiming preview:** while placing a goal, pose or check point, a ghost (circle and, when dragged, a direction arrow) shows where it lands and which way the robot will face.
+  - **Zoom and pan:** pinch zoom with two fingers, buttons + / − / centre on the robot / „Folgen“ (the map keeps the robot in the middle) / fit the whole map. Panning by hand ends „Folgen“.
+  - **Live healthbot overlay:** during a check the map shows viewpoints (violet, filled once reached), helper search points (numbered yellow squares, the current one highlighted), the person on the floor (red X) and the people the camera sees (red lying, blue upright, with the posture). New `healthbot` fields in the `ortung` packet: `opfer`, `suchpunkte`, `suchpunkt`, `blickpunkte`, `personen`.
+  - **Legend** with the colours and a short hint on how to use the map.
+- **Why:** After the second robot test: „Map muss interaktiver werden“; using the map was clumsy and one could not see what the healthbot was doing.
+- **Result:** Healthbot tests pass, including a new check that the map view places the person seen near the spot. Checked in headless Chrome against the mock server: tap menu, person check from the menu, overlay with the person seen, zoom and „Folgen“, no script errors.
+- **Open:** Try it on a tablet on the robot (pinch zoom only tested by code, not by hand).
+
+### 24.11.2026 – Healthbot after the third robot test: nudge, helper search on the way, chase and call (Marlon, with Claude)
+
+- **What:**
+  - **Nudge:** speed 0.05 → 0.09 m/s. Contact is now detected from the way gained over half a second (less than 1 cm while driving at full nudge speed), not from a single speed reading.
+  - **Helper search:** search points 5 m apart instead of 1.5 m, search time 180 s. The robot watches for people while driving between points; a confirmed upright person stops the drive and is greeted at once („Hallo! Bitte warten Sie, ich brauche Ihre Hilfe!“).
+  - **Chase and call:** if the person walks away, the robot follows faster (0.35 m/s) and calls every 5 s („Bitte bleiben Sie stehen!“ etc.) until it is close enough to ask them to follow; then it leads them as before.
+- **Why:** Third robot test: locating the person worked much better, but the robot nudged without touching and the helper search failed. Record analysis: at 0.05 m/s (below the 0.07 m/s the motors need) the wheels crept and stalled, and the stall was taken for contact after 10–13 cm. With 1.5 m spacing there were 12 search points; after 120 s the robot had only reached point 5 and gave up. The drive guard was not the cause: with margin 0 it does not hold during the nudge.
+- **Result:** New tests: wheels that do not turn below the motor minimum (nudge still reaches the person, no false contact), wheels blocked by the person (contact), a person seen on the way to a search point, a person walking away (stop call, then follows).
+- **Open:** Try it on the robot. The robot still runs the branch feat/3d-surfaces, which does not have these changes; it needs zustandserkennung. The third test had no microphone.
+
+### 24.11.2026 – Healthbot after the fourth robot test: stop before the person, wheel slip, search rounds (Marlon, with Claude)
+
+- **What:**
+  - **Approach:** the drive to the reported spot now ends 1.2 m before it, or earlier as soon as the camera sees someone lying there (three frames in a row, within 2.5 m of the spot).
+  - **Wheel slip:** while closing in and nudging, the lidar checks whether the robot really moves: if the wheels turn but the distance ahead does not shrink, it is pressed against something. Closing in ends there and a nudge counts as contact.
+  - **Room to turn:** after nudges without a reaction (or when it could not get close) it backs off 0.3 m before looking for help.
+  - **Search rounds:** the helper search repeats its points until the search time (180 s) is up and calls „Hallo! Ist hier jemand? Hier braucht jemand Hilfe!“ at the start of each further round.
+- **Why:** Fourth robot test: the reported spot lay just behind the person; the robot tried to drive there and ran into them. During the nudge it pressed against a leg and did not stop, because the wheels spun on and odometry counted 4 m („nach 4.0 m noch nicht bei der Person“). Pressed against the leg it had no room to turn, looked around twice, said „Ich finde niemanden“ after 18 s and gave up although the search time was 180 s.
+- **Result:** New tests: wheels spinning against a person neither lidar nor drive guard see (stops, nudges end with contact, backs off), drive to the spot ending for a person in sight and short of the spot when nobody is in sight, a second search round. All healthbot tests and the map test pass.
+- **Open:** Try it on the robot (needs `git pull` and a server restart). The slip threshold (30 % of the wheel way within 1 s) is a guess; check it on carpet.

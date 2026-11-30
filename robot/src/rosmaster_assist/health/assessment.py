@@ -23,7 +23,7 @@ import re
 import numpy as np
 
 from .. import config
-from ..sensors.pose import KP_HIP_L, KP_HIP_R, KP_SHOULDER_L, KP_SHOULDER_R
+from ..sensors.pose import KP_HIP_L, KP_HIP_R, KP_NOSE, KP_SHOULDER_L, KP_SHOULDER_R
 
 FLAGGED = "auffaellig"
 OK = "ok"
@@ -96,6 +96,48 @@ def pick(people: list[dict], last: dict | None) -> dict | None:
     return people[0]
 
 
+# postures of someone who may need help, the healthbot looks at them first
+DOWN_POSTURES = ("liegt", "zusammengesackt")
+
+
+def track(people: list[dict], last: dict) -> dict | None:
+    """The person in ``people`` that is ``last`` again, None if it is gone."""
+    box = last["box"]
+    best = max(people, key=lambda p: box_iou(p["box"], box))
+    if box_iou(best["box"], box) >= _TRACK_IOU:
+        return best
+    cx, cy = _center(box)
+    near = min(people, key=lambda p: math.dist(_center(p["box"]), (cx, cy)))
+    if math.dist(_center(near["box"]), (cx, cy)) <= _TRACK_CENTER:
+        return near
+    return None
+
+
+def down(person: dict | None) -> bool:
+    """Lying or slumped in this frame."""
+    return person is not None and posture(person) in DOWN_POSTURES
+
+
+def pick_patient(people: list[dict], last: dict | None) -> dict | None:
+    """Like ``pick``, but someone lying or slumped beats an upright person.
+
+    With several people in the room the largest box is often someone sitting
+    in front, while the person on the floor lies behind. Once it looks at
+    someone lying it stays with them, even if one frame calls them sitting.
+    """
+    if not people:
+        return None
+    downs = [p for p in people if down(p)]
+    if last is not None:
+        tracked = track(people, last)
+        if tracked is not None and (down(tracked) or down(last) or not downs):
+            return tracked
+    if downs:
+        lying_ = [p for p in downs if posture(p) == "liegt"]
+        return (lying_ or downs)[0]  # sorted by box height, the largest first
+    return people[0]
+
+
 def sign(name: str, state: str, value, text: str, threshold=None, unit: str | None = None) -> dict:
     return {"name": name, "titel": TITLES[name], "zustand": state, "wert": value, "text": text,
             "grenze": threshold, "einheit": unit}
@@ -116,6 +158,37 @@ def _kp_px(person: dict, index: int) -> tuple[float, float] | None:
     if index >= len(kp) or kp[index][2] < config.POSE_KP_MIN_CONF:
         return None
     return kp[index][0] * config.CAMERA_WIDTH, kp[index][1] * config.CAMERA_HEIGHT
+
+
+# yolov8 pose keypoints: nose and eyes for eye contact, knees and ankles
+# for the nudge
+HEAD_POINTS = (0, 1, 2)
+LEG_POINTS = (13, 14, 15, 16)
+KNEE_POINTS = (13, 14)
+
+#: body postures (``posture``); upright ones make stillness harmless
+POSTURE_TEXT = {
+    "liegt": "liegt",
+    "sitzt": "sitzt aufrecht",
+    "steht": "steht",
+    "aufrecht": "aufrecht",
+    "zusammengesackt": "zusammengesackt",
+}
+UPRIGHT_POSTURES = ("sitzt", "steht", "aufrecht")
+
+
+def part_angle(person: dict | None, indices, fov_deg: float) -> float | None:
+    """Horizontal angle (degrees, left positive like "winkel") of a body part.
+
+    Mean x of the keypoints that are seen well enough; None if none is.
+    """
+    if person is None:
+        return None
+    kp = person.get("kp") or []
+    xs = [kp[i][0] for i in indices if i < len(kp) and kp[i][2] >= config.POSE_KP_MIN_CONF]
+    if not xs:
+        return None
+    return (0.5 - sum(xs) / len(xs)) * fov_deg
 
 
 def _middle(a, b):
@@ -220,6 +293,46 @@ def lying_over(history: list[dict], fallback: dict | None = None) -> dict:
     return result
 
 
+def posture(person: dict | None) -> str | None:
+    """Body posture from the keypoints, None if they say too little.
+
+    "liegt", "zusammengesackt" (torso tilted or head hanging below the
+    shoulders), "sitzt" (upright torso, thighs closer to horizontal),
+    "steht" (upright torso, thighs steep) or "aufrecht" (upright torso, legs
+    not seen, e.g. behind a desk).
+    """
+    if person is None:
+        return None
+    if lying(person)["zustand"] == FLAGGED:
+        return "liegt"
+    angle = torso_angle(person)
+    if angle is None:
+        return None
+    shoulder = _middle(_kp_px(person, KP_SHOULDER_L), _kp_px(person, KP_SHOULDER_R))
+    hip = _middle(_kp_px(person, KP_HIP_L), _kp_px(person, KP_HIP_R))
+    nose = _kp_px(person, KP_NOSE)
+    # image y grows downwards: a nose below the shoulder line means the head hangs
+    if angle < config.HEALTH_UPRIGHT_DEG or (nose is not None and nose[1] > shoulder[1]):
+        return "zusammengesackt"
+    knees = [k for k in (_kp_px(person, i) for i in KNEE_POINTS) if k is not None]
+    if not knees:
+        return "aufrecht"
+    knee = (sum(k[0] for k in knees) / len(knees), sum(k[1] for k in knees) / len(knees))
+    dx, dy = knee[0] - hip[0], knee[1] - hip[1]
+    if math.hypot(dx, dy) < 5.0:
+        return "sitzt"  # thigh points straight at the camera: seen from the front while sitting
+    thigh = math.degrees(math.atan2(abs(dy), abs(dx)))
+    return "sitzt" if thigh < config.HEALTH_SIT_THIGH_DEG else "steht"
+
+
+def posture_over(history: list[dict]) -> str | None:
+    """Most common posture over the frames (None if no frame says anything)."""
+    found = [p for p in (posture(h) for h in history) if p is not None]
+    if not found:
+        return None
+    return max(set(found), key=found.count)
+
+
 def body_diagonal_px(history: list[dict]) -> float | None:
     """Median box diagonal (pixels) of the person over the frames."""
     sizes = [math.hypot((p["box"][2] - p["box"][0]) * config.CAMERA_WIDTH,
@@ -268,13 +381,28 @@ def movement_px(history: list[dict]) -> float | None:
 
 
 def motionless(history: list[dict]) -> dict:
+    """Motion sign; sitting or standing still upright is no warning sign.
+
+    Someone working at a desk barely moves in the image (hands hidden,
+    typing is a few pixels), and that is normal. Only stillness in a lying
+    or slumped posture, or without a known posture, counts as motionless.
+    ``haltung`` carries the posture over the frames.
+    """
     m = movement_px(history)
     limit = round(motionless_limit_px(history), 1)
+    body = posture_over(history)
     if m is None:
-        return sign("regungslos", UNKNOWN, None, "zu wenige Bilder mit Keypoints", limit, "px")
-    if m < limit:
-        return sign("regungslos", FLAGGED, round(m, 1), f"Bewegung {m:.1f} px -- regungslos", limit, "px")
-    return sign("regungslos", OK, round(m, 1), f"Bewegung {m:.1f} px -- bewegt sich", limit, "px")
+        result = sign("regungslos", UNKNOWN, None, "zu wenige Bilder mit Keypoints", limit, "px")
+    elif m >= limit:
+        result = sign("regungslos", OK, round(m, 1), f"Bewegung {m:.1f} px -- bewegt sich", limit, "px")
+    elif body in UPRIGHT_POSTURES:
+        result = sign("regungslos", OK, round(m, 1),
+                      f"Bewegung {m:.1f} px -- ruhig, {POSTURE_TEXT[body]} (kein Warnzeichen)", limit, "px")
+    else:
+        how = f", {POSTURE_TEXT[body]}" if body else ""
+        result = sign("regungslos", FLAGGED, round(m, 1), f"Bewegung {m:.1f} px -- regungslos{how}", limit, "px")
+    result["haltung"] = body
+    return result
 
 
 def answer(heard: list[str] | None) -> dict:
@@ -313,6 +441,37 @@ def interpret_answer(texts: list[str]) -> str | None:
     if any(_find(words, w) >= 0 for w in config.HEALTH_WORDS_NO) or "keine" in words:
         return "nein"
     return None
+
+
+def _negated(words: list[str], i: int) -> bool:
+    return i > 0 and words[i - 1] in ("keine", "kein", "nicht", "keinen")
+
+
+def interpret_wellbeing(texts: list[str]) -> str | None:
+    """Answer to "geht es ihnen gut?": "hilfe", "gut" or None (unclear).
+
+    Unwell words win ("ja, aber hilfe"), "keine schmerzen" is not one, and
+    "nicht (so) gut" is unwell. A plain "nein" is unwell, but "nein nein,
+    alles gut" is unclear and gets the follow-up question.
+    """
+    words = re.findall(r"\w+", " ".join(texts).lower())
+    no = False
+    for w in config.HEALTH_WORDS_UNWELL:
+        i = _find(words, w)
+        if i < 0 or _negated(words, i):
+            continue
+        if w == "nein":
+            no = True
+        else:
+            return "hilfe"
+    for i, w in enumerate(words):
+        if w == "gut" and "nicht" in words[max(0, i - 2) : i]:
+            return "hilfe"
+    well = any(_find(words, w) >= 0 for w in config.HEALTH_WORDS_WELL) or any(
+        _negated(words, i) for i, w in enumerate(words) if w in ("schmerzen", "hilfe", "weh"))
+    if no:
+        return None if well else "hilfe"
+    return "gut" if well else None
 
 
 def lidar_piece(points, angle_deg: float, half_width_deg: float):

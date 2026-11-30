@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
+    RedirectResponse,
     Response,
     StreamingResponse,
 )
@@ -291,10 +292,14 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     interaction = Interaction(
         watchdog, lidar, pose, voice, drive_connected=lambda: driver.connected, odometry=odometry
     )
-    # tilt servo of the person camera: keeps the person in question in the frame
+    # tilt servo of the person camera: keeps the person in question in the
+    # frame; during a healthbot check that is the person under check (eye
+    # contact), and it holds still while the healthbot watches for movement
     camera_tilt = CameraTilt(
-        driver, person_source=lambda: interaction.target_person,
+        driver,
+        person_source=lambda: healthbot.tracked_person or interaction.target_person,
         fov_deg=person_camera.fov_deg if person_camera is not None else None,
+        hold_source=lambda: healthbot.camera_still,
     )
     # Gets the voice so it can stop listening while the robot itself speaks
     # (otherwise it would understand itself), and MUKKE: while music plays
@@ -516,6 +521,9 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         scan_odometry=scan_odometry,
     )
     map_control.also_cancel.append(healthbot.cancel)
+    map_control.healthbot = healthbot
+    # healthbot drives by map use the same breadcrumb corridor as goal drives from /map
+    healthbot.corridor = lambda: map_control.crumbs.corridor(strict=False)
     # mapping drives take over the wheels; other test runs keep going
     map_control.also_cancel.append(lambda reason=None: test_runs.drives and test_runs.stop(reason))
 
@@ -619,7 +627,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             "szenen": list(SCENES) if health_sim is not None else [],
         }
 
-    # --- Page /zustand: live view of the condition detection ---
+    # --- live view of the condition detection (shown on the page /healthbot) ---
 
     @app.get("/zustand/status")
     async def condition_status() -> dict[str, Any]:
@@ -1574,8 +1582,9 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             return _page("tests.html")
 
         @app.get("/zustand")
-        async def condition_page() -> HTMLResponse:
-            return _page("zustand.html")
+        async def condition_page() -> RedirectResponse:
+            # the live view now lives on the healthbot page, old bookmarks land there
+            return RedirectResponse("/healthbot")
     else:
         log.warning("webapp/ not found at %s -- only /ws available", WEBAPP_DIR)
 
@@ -2011,6 +2020,13 @@ async def _handle(
         x, y = msg.get("x"), msg.get("y")
         if (x is None) != (y is None) or (x is not None and not (_is_number(x) and _is_number(y))):
             return alert_message("warning", "Healthbot: x und y müssen beide Zahlen sein")
+        frame = msg.get("rahmen") or "odom"
+        if frame not in ("odom", "karte"):
+            return alert_message("warning", "Healthbot: rahmen muss \"odom\" oder \"karte\" sein")
+        if frame == "karte" and map_control is not None:
+            # same checks and the same "only one program steers" as the /map page
+            error = map_control.check_person(x, y)
+            return alert_message("warning", error) if error else None
         if not healthbot.active:
             # only one program steers
             homing.cancel("Healthbot gestartet")
@@ -2020,7 +2036,7 @@ async def _handle(
                 interaction.cancel("Healthbot gestartet")
             if maneuver is not None:
                 maneuver.cancel("Healthbot gestartet")
-        reason = healthbot.start(x, y, "eingabe")
+        reason = healthbot.start(x, y, "eingabe", frame=frame)
         if reason is not None:
             return alert_message("warning", f"Healthbot: {reason}")
         text = ("Healthbot: prüft hier" if x is None
@@ -2150,7 +2166,8 @@ async def _hardware_loop(
                 if maneuver is not None:
                     maneuver.cancel("Verbindung zum Antrieb verloren")
                 if healthbot is not None:
-                    healthbot.cancel("Verbindung zum Antrieb verloren")
+                    # pauses and goes on after the reconnect (usb resets are short)
+                    healthbot.drive_lost("Verbindung zum Antrieb verloren")
                 if interaction is not None:
                     # Do not end it, only stop: gesture control stays on and
                     # is ready again right after reconnecting. It used to be
@@ -2169,6 +2186,8 @@ async def _hardware_loop(
                 await hub.broadcast(alert_message("info", "Antrieb wieder verbunden"))
                 if map_control is not None:
                     map_control.drive_back()
+                if healthbot is not None:
+                    healthbot.drive_back()
         except Exception:
             # This used to be the end: no more reconnecting until a restart.
             _loop_error("Verbindungsüberwachung")
