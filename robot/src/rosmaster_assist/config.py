@@ -1255,26 +1255,13 @@ OBJECTS_ANGLE_MARGIN_DEG = 3.0
 PERSON_DETECT_BACKEND = "auto"
 
 # --- Photos on the map --------------------------------------------------------------
-# details in mapping/photos.py: while the pose in a map is confident the robot
-# takes photos and stores them with position and heading beside the map
+# details in mapping/photos.py: "Foto hier" on /map stores a photo with position
+# and heading beside the map (no automatic photos any more, removed 24.11.2026)
 MAP_PHOTO_ENABLED = True
-# take photos by itself while driving (otherwise only "Foto hier" on /map)
-MAP_PHOTO_AUTO = True
 # forward camera with the wide view; falls back to the default camera
 MAP_PHOTO_CAMERA = "orientierung"
-# a new photo after moving this far (m) or turning this much (deg)
-MAP_PHOTO_EVERY_M = 1.0
-MAP_PHOTO_EVERY_DEG = 45.0
-# no photo if one exists this close (m) looking within this angle (deg)
-MAP_PHOTO_SIMILAR_M = 0.5
-MAP_PHOTO_SIMILAR_DEG = 30.0
-# turning faster than this (rad/s) blurs the picture: wait
-MAP_PHOTO_MAX_OMEGA = 0.4
 # camera images older than this (s) do not belong to the pose any more
 MAP_PHOTO_FRAME_MAX_AGE_S = 0.3
-MAP_PHOTO_MIN_INTERVAL_S = 1.0
-# auto photos per map at most (about 40 kB each)
-MAP_PHOTO_MAX = 500
 
 # all-round panorama at a point (mapping/panorama.py): shots per turn (the
 # orbbec sees 66 deg, so 12 shots of 30 deg overlap by a third), rest after
@@ -1303,6 +1290,116 @@ PANORAMA_CAMERA = "orientierung"
 PANORAMA_TILT_DEG = 15.0
 # time for the tilt servo to reach its angle before the first shot (s)
 PANORAMA_TILT_WAIT_S = 1.0
+
+# --- 3D map (mapping/room3d.py) ----------------------------------------------------
+# depth images counted into blocks in the map frame while the pose is confident;
+# shown on /map as a 3d view, stored per map as <name>_3d.npz
+MAP3D_ENABLED = True
+# record from the start (keeps the depth camera on, its projector draws current
+# on the usb hub); otherwise switched on with „3D aufnehmen“ on /map
+MAP3D_RECORD = False
+# also grow while someone else has the depth camera on (autonomous driving,
+# mapping drive), without „3D aufnehmen“
+MAP3D_WHEN_DEPTH_ON = True
+# block edge (m); smaller = finer but more noise and memory (test branch: 3 cm,
+# drawn as round discs along the surface)
+MAP3D_VOXEL_M = 0.03
+# depth images per second that go into the map (> 0; the camera evaluates DEPTH_HZ)
+MAP3D_HZ = 2.0
+# use every n-th pixel of the depth image; 2 gives about 1 point per block at 3 m
+MAP3D_PIXEL_STEP = 2
+# measuring range used (m): closer the astra sees nothing, farther it gets noisy
+MAP3D_MIN_M = 0.5
+MAP3D_MAX_M = 3.0
+# heights kept (m above the floor): the floor itself, up to below the ceiling
+MAP3D_MIN_HEIGHT_M = -0.03
+MAP3D_MAX_HEIGHT_M = 2.2
+# a block is shown once this many images saw it; filters single noisy pixels
+MAP3D_MIN_HITS = 3
+# no images while turning faster than this (rad/s): walls would smear
+MAP3D_MAX_OMEGA = 0.35
+# depth images older than this (s) are skipped, the pose no longer fits
+MAP3D_MAX_FRAME_AGE_S = 0.3
+# upper limit of blocks per map (memory on the pi, size of the download)
+MAP3D_MAX_VOXELS = 800_000
+# write the file at most this often while recording (s), and on shutdown
+MAP3D_SAVE_S = 30.0
+# colour for the blocks: the orbbec's own colour image, it is lined up with the
+# depth image like the overlay view (DEPTH_OVERLAY_SHIFT_PX / ZOOM); None = no colour
+MAP3D_COLOR_CAMERA = "orientierung"
+# colour and depth image at most this far apart in time (s), else no colour
+MAP3D_COLOR_MAX_DT_S = 0.15
+# a block's colour averages over about this many images (light, auto exposure)
+MAP3D_COLOR_AVG_N = 8
+# no surface direction across depth jumps larger than this per pixel step (m):
+# that is an edge or a gap, not a surface
+MAP3D_NORMAL_MAX_JUMP_M = 0.04
+# raw recording for the surface model (scripts/build_mesh.py): images per
+# session at most (about 100 kB each with colour), and images waiting for the sd card
+MAP3D_RAW_MAX_FRAMES = 3000
+MAP3D_RAW_QUEUE = 20
+# on shutdown wait this long (s) for queued raw images to be written
+MAP3D_RAW_DRAIN_S = 3.0
+# live stream to a pc (scripts/build_mesh.py --live): images waiting per pc,
+# and how often (s) a status line is sent while no image comes
+MAP3D_LIVE_QUEUE = 8
+MAP3D_LIVE_STATUS_S = 2.0
+# the stream waits at most this long (s) for an image before looking again
+MAP3D_LIVE_WAIT_S = 0.5
+
+# --- 3D scan: drives through a known map until a share of its walls is in the
+# 3d map (mapping/coverage_scan.py) ---
+# share (%) the /map page suggests, and the time limit (min): default and most
+COVERAGE_DEFAULT_PCT = 80.0
+COVERAGE_MAX_MIN = 20.0
+COVERAGE_MAX_MIN_LIMIT = 120.0
+# free passages narrower than this (m) are cut off: lidar streaks through doors
+# and windows, gaps the robot does not fit through anyway
+COVERAGE_OPEN_M = 0.25
+# wall cells within this distance (m) of the reachable free area are scan targets
+COVERAGE_WALL_REACH_M = 0.15
+# a wall cell counts as seen with 3d blocks this close (m) above the floor
+# plane at least COVERAGE_MIN_Z_M high (the floor itself does not count)
+COVERAGE_SEEN_TOL_M = 0.10
+COVERAGE_MIN_Z_M = 0.15
+# candidate spots: grid step (m), room to the nearest wall (m), at most this many
+COVERAGE_CANDIDATE_STEP_M = 0.4
+COVERAGE_CLEARANCE_M = 0.35
+COVERAGE_MAX_CANDIDATES = 400
+# rays per spot and how far they count (m): within MAP3D_MAX_M, where the depth
+# camera is still accurate; samples along a ray in map cells (below 1 so no
+# thin wall is jumped over)
+COVERAGE_RAYS = 90
+COVERAGE_RANGE_M = 2.5
+COVERAGE_RAY_STEP = 0.7
+# a spot is worth driving to if at least this many rays hit unseen walls; the
+# score halves at this distance (m)
+COVERAGE_MIN_GAIN = 4
+COVERAGE_DISTANCE_SCALE_M = 2.0
+# no new spot this close (m) to one already scanned or not reached
+COVERAGE_VISITED_M = 0.6
+# closer than this (m) it looks around without driving
+COVERAGE_ARRIVE_M = 0.3
+# turning around in steps (deg) with a pause (s) after each: the 3d map takes
+# no images while turning fast and needs MAP3D_MIN_HITS images per block. steps
+# a bit below the depth camera's 58 deg so neighbouring views overlap
+COVERAGE_TURN_STEP_DEG = 50.0
+COVERAGE_DWELL_S = 1.0
+# correction rounds per turning step: none, a few degrees off do not matter
+# (the 3d map takes the heading from the localization), each round costs ~1 s
+COVERAGE_TURN_CORRECTIONS = 0
+# images per second for the 3d map while scanning (MAP3D_HZ otherwise): one per
+# localization tick (NAV_LOCALIZATION_HZ), so a pause yields enough images
+COVERAGE_MAP3D_HZ = 4.0
+# wait for the depth camera at the start (s), and for the pose when it got unsure
+COVERAGE_WARMUP_S = 2.0
+COVERAGE_LOST_WAIT_S = 20.0
+# give up after this many spots in a row that were not reached
+COVERAGE_MAX_FAILURES = 3
+# how often (s) it looks whether a drive or turn is done
+COVERAGE_POLL_S = 0.1
+# wall points sent to /map for drawing, at most
+COVERAGE_DRAW_MAX = 3000
 
 # --- Camera tilt servo (person camera, up and down) ------------------------------
 # details in sensors/camera_tilt.py. servo on the expansion board, moved with

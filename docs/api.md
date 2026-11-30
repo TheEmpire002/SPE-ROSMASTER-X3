@@ -1331,14 +1331,55 @@ User interface: `GET /map`.
 | `POST /api/mapping/hauptkarte/neu`         | begin a new main map (the old one goes to `backups/`); it starts at the next standstill; 409 during mapping                                                                                                                                                                                                                                                                                                                                                 |
 | `POST /api/mapping/hauptkarte/uebernehmen` | after SLAM: the SLAM map becomes the main map (old one to `backups/`), the pose stays                                                                                                                                                                                                                                                                                                                                                                       |
 | `POST /api/mapping/hauptkarte/verwerfen`   | after SLAM: back to the main map, the pose is searched where the odometry expects it                                                                                                                                                                                                                                                                                                                                                                        |
-| `GET /api/mapping/fotos`                   | photos of the current map (new 18.11., see "Photos on the map"): `karte`, `auto`, `verfuegbar`, `fotos` (list of `id`, `datei`, `x`, `y` (m, map frame), `winkel` (heading in degrees, 0 = map x axis, counter-clockwise), `zeit` (unix seconds), `quelle` `"auto"`/`"hand"`, `kamera`, `url`)                                                                                                                                                              |
+| `GET /api/mapping/fotos`                   | photos of the current map (new 18.11., see "Photos on the map"): `karte`, `auto` (always `false` since 24.11.), `verfuegbar`, `fotos` (list of `id`, `datei`, `x`, `y` (m, map frame), `winkel` (heading in degrees, 0 = map x axis, counter-clockwise), `zeit` (unix seconds), `quelle` `"auto"`/`"hand"`, `kamera`, `url`)                                                                                                                                                              |
 | `POST /api/mapping/panorama`               | turn on the spot and take an all-round panorama here (new 18.11., see "Panoramas"); optional body `{"kamera": "<name from CAMERA_ROLES>", "neigung": <deg, + = up>}` (new 23.11., missing = the last one used; `neigung` only applies to the camera on the tilt servo and is clamped to its limits); cancels other drives; returns as `GET /api/mapping/ortung`; 409 with reason (no map, pose uncertain, no camera/lidar, unknown camera, already running) |
 | `POST /api/mapping/panorama/stop`          | cancel the panorama                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `GET /api/mapping/fotos/{karte}/{datei}`   | the photo as JPEG; 404 if unknown                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `POST /api/mapping/fotos`                  | take a photo now ("Foto hier"); returns the entry; 409 with reason without a map, with an uncertain pose or without a fresh camera image                                                                                                                                                                                                                                                                                                                    |
-| `POST /api/mapping/fotos/auto`             | body `{"aktiv": false}`: automatic photos off/on (until the server restarts)                                                                                                                                                                                                                                                                                                                                                                                |
 | `DELETE /api/mapping/fotos/{id}`           | delete a photo; 404 if unknown                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `GET /api/mapping/raum3d` | 3D map of the current map (new 24.11., see "3D map"): `verfuegbar`, `aufnahme`, `karte`, `anzahl` (shown blocks), `bloecke_gesamt`, `mit_farbe` (blocks with a colour), `farbkamera`, `live` (pcs on the live stream), `roh` (`{aktiv, bilder}`), `voll`, `voxel_m`, `stand`, `text`, `fehler`, `bilder_pro_s` (images per second taken, raised during a 3D scan), `rechenzeit_ms` (computing time of the last image) |
+| `GET /api/mapping/raum3d/bloecke` | the shown blocks, binary, 16 bytes each, little-endian: int16 `ix, iy, iz, 0`, then uint8 `r, g, b, a` (`a` = 255 with colour, 0 without), then int8 `nx, ny, nz, n` (surface normal times 127, `n` = 127 with normal, 0 without; test branch `feat/3d-surfaces`, before 12 bytes without normal); index times `voxel_m` = lower corner of the block in the map frame, z = height above the floor |
+| `POST /api/mapping/raum3d/aufnahme` | body `{"aktiv": true}`: keep the depth camera on for the 3D map (until switched off or the server restarts); 409 without depth camera |
+| `DELETE /api/mapping/raum3d` | delete the 3D map of the current map |
+| `POST /api/mapping/raum3d/roh` | body `{"aktiv": true}`: raw recording for the surface model on/off (test branch `feat/3d-surfaces`, see "3D map"); 409 with reason without depth camera or map |
+| `GET /api/mapping/raum3d/roh` | raw recordings of the current map: `karte`, `laeuft` (running session or `null`), `sitzungen` (`[{name, bilder, mb}]`) |
+| `GET /api/mapping/raum3d/roh/{name}.zip` | one raw recording as ZIP (for `scripts/build_mesh.py`); 404 if unknown |
+| `DELETE /api/mapping/raum3d/roh/{name}` | delete a raw recording; 404 if unknown |
+| `POST /api/mapping/raum3d/scan` | 3D scan (test branch `feat/3d-surfaces`, see "3D scan"): body `{"ziel_prozent": 80, "max_minuten": 20, "roh": true}` (all optional, defaults `COVERAGE_DEFAULT_PCT`, `COVERAGE_MAX_MIN`, `false`; `roh` = also a raw recording for the pc mesh, started and stopped by the scan); the robot drives through the loaded map by itself until that share of the walls is in the 3D map. Returns the display state; 409 with reason without depth camera, map, confident pose or drive |
+| `POST /api/mapping/raum3d/scan/stop` | end the 3D scan (also: "Fahrt abbrechen", emergency stop, any manual drive input, starting another drive mode) |
+| `GET /api/mapping/raum3d/abdeckung` | coverage now: `prozent`, `gesamt` (wall cells counted), `gesehen` and `fehlt` (`[[x, y], ...]` wall cell centres, at most `COVERAGE_DRAW_MAX` each), `text` (reason when not computable) |
+| `WS /api/mapping/raum3d/live` | live images for building the mesh on a pc (test branch `feat/3d-surfaces`): text `{"type": "meta", ...}` (as `meta.json`, again when the map changes), `{"type": "status", "text", "karte"}` every `MAP3D_LIVE_STATUS_S` while no image comes, `{"type": "fehler", "text"}` then close without depth camera; binary = one image: uint32 LE header length, json header (as a `frames.jsonl` line plus `tiefe_bytes`, `farbe_bytes`), depth png, colour jpeg. The depth camera stays on while a client is connected |
 | `WS /api/mapping/ws`                       | `{"type": "status"}` every 3 s, `{"type": "map"}` on every new map, `{"type": "fahrt"}` on changes of the mapping drive, `{"type": "ortung"}` on changes of the pose (content as `GET /api/mapping/ortung`)                                                                                                                                                                                                                                                 |
+
+**3D scan** (`mapping/coverage_scan.py`, test branch `feat/3d-surfaces`).
+The display packet (`GET /api/mapping/ortung`, `/api/mapping/ws`) has
+`raumscan`: `verfuegbar`, `aktiv`, `text`, `ziel_prozent`, `prozent`,
+`gesehen`/`gesamt` (wall cells), `stellen` (spots looked around at),
+`naechste` ([x, y] while driving there), `besucht`, `dauer_s`, `rest_s`,
+`grund` (why the last scan ended), `roh` (raw recording runs along). *Coverage:* the walls of the 2D map that
+border the free area the robot can reach from where it stands (passages
+narrower than `COVERAGE_OPEN_M` cut off, which removes lidar streaks through
+doors); a wall cell is seen when the 3D map has blocks within
+`COVERAGE_SEEN_TOL_M` of it, at least `COVERAGE_MIN_Z_M` above the floor. It
+comes from the stored blocks, so it includes earlier recordings. *Next spot:*
+grid of free spots with `COVERAGE_CLEARANCE_M` room (plus where it stands),
+`COVERAGE_RAYS` rays each through the 2D map; a ray scores if the first wall
+it hits is unseen and between `MAP3D_MIN_M` and `COVERAGE_RANGE_M` away
+(unknown cells block). Score = rays / (1 + distance / `COVERAGE_DISTANCE_SCALE_M`).
+*Drive:* the goal drive (`Homing`) to the spot, then once around in
+`COVERAGE_TURN_STEP_DEG` maneuver turns with `COVERAGE_DWELL_S` standing
+still after each (the 3D map takes no images while turning faster than
+`MAP3D_MAX_OMEGA`, a block needs `MAP3D_MIN_HITS` images); while the scan runs
+the 3D map takes `COVERAGE_MAP3D_HZ` images per second instead of `MAP3D_HZ`. The turning steps
+skip the maneuver's correction rounds (`COVERAGE_TURN_CORRECTIONS`); a step
+that turned at least half way counts, so a few degrees off do not end the
+look-around.
+With `PC` live stream (`scripts/build_mesh.py --live`) the mesh grows during
+the scan. Ends when the
+share is reached, after the time limit, when no spot sees at least
+`COVERAGE_MIN_GAIN` rays of unseen wall, after `COVERAGE_MAX_FAILURES` spots
+in a row not reached, or when the pose stays unsure for
+`COVERAGE_LOST_WAIT_S`. The depth camera is on for the 3D map while it runs.
 
 `GET /api/mapping/map` and the `map` packets deliver the map **the robot is
 currently driving with**: the live map of the mapping run or, if a saved map
@@ -1412,20 +1453,18 @@ beendet: Kartierfahrt fertig -- …“. What **no longer** ends it (new 04.11.):
 - _Lidar briefly gone:_ it waits up to `MAPPING_DRIVE_LIDAR_WAIT_S` (30 s);
   for random exploring it stays at 3 s.
 
-**Photos on the map (new 18.11.).** While the pose in the main map or a
-loaded map is confident, the robot takes a photo with `MAP_PHOTO_CAMERA`
-(the Orbbec, wide and fixed forward) every `MAP_PHOTO_EVERY_M` (1 m) or
-after turning `MAP_PHOTO_EVERY_DEG` (45°), not while turning faster than
-`MAP_PHOTO_MAX_OMEGA`, and not if a photo from almost the same spot and
-heading exists (`MAP_PHOTO_SIMILAR_M`, `MAP_PHOTO_SIMILAR_DEG`); at most
-`MAP_PHOTO_MAX` per map. "📷 Foto hier" on `/map` takes one by hand. They are
+**Photos on the map (new 18.11.).** „📷 Foto hier“ on `/map` takes a photo
+with `MAP_PHOTO_CAMERA` (the Orbbec, wide and fixed forward) while the pose
+in the main map or a loaded map is confident. Automatic photos while driving
+were removed on 24.11. (not needed, they filled the map); `auto` stays in the
+replies as `false`, `POST /api/mapping/fotos/auto` is gone. Photos are
 stored beside the map in `<name>_bilder/` (JPEGs plus `index.json`). The
 index remembers the map's frame id; when the main map is replaced, the old
 folder is set aside as `<name>_bilder.<stamp>.alt`. On `/map` every photo
-is a small yellow arrow (orange: taken by hand) pointing where the camera
-looked; a click shows it. `GET /api/mapping/ortung` contains `fotos`:
-`verfuegbar`, `auto`, `karte`, `anzahl`, `stand` (counter, changes with every
-new or deleted photo), `fehler`.
+is a small yellow arrow pointing where the camera looked; a click shows it.
+`GET /api/mapping/ortung` contains `fotos`: `verfuegbar`, `auto`, `karte`,
+`anzahl`, `stand` (counter, changes with every new or deleted photo),
+`fehler`.
 
 **Panoramas (new 18.11.).** „🔄 Rundum-Panorama hier“ on `/map` (or `POST
 /api/mapping/panorama`): the robot turns on the spot in `PANORAMA_SHOTS`
@@ -1445,6 +1484,72 @@ viewer you can drag around 360°. `GET /api/mapping/ortung` contains
 `kamera` (name of the selected camera), `kameras` (`[{name, label}]`) and
 `neigung` (`{kamera, winkel, min, max}` for the camera on the tilt servo,
 `null` without servo).
+
+**3D map (new 24.11., `mapping/room3d.py`).** While the pose in the main
+map or a loaded map is confident, the depth images of the Orbbec go into a
+3D map of blocks (`MAP3D_VOXEL_M`, 5 cm) in the map frame: each image
+(`MAP3D_HZ`, 2 per second) is turned into points in the robot frame, the
+height is taken above the floor plane the depth camera sees, and the points
+are moved to the map pose at the image's capture time (pose now, moved back
+by the wheel odometry). Only points between `MAP3D_MIN_M` and `MAP3D_MAX_M`
+(0.5–3 m) and up to `MAP3D_MAX_HEIGHT_M` count; no images while turning
+faster than `MAP3D_MAX_OMEGA`. A block is shown once `MAP3D_MIN_HITS`
+images saw it. The depth camera only runs while someone needs it: „● 3D
+aufnehmen“ on `/map` keeps it on; with `MAP3D_WHEN_DEPTH_ON` the map also
+grows whenever autonomous driving or the mapping drive has it on anyway.
+Stored beside the map as `<name>_3d.npz` (every `MAP3D_SAVE_S` and on
+shutdown); set aside as `<name>_3d.<stamp>.alt.npz` when the main map is
+replaced or the block size changed. At most `MAP3D_MAX_VOXELS` blocks per
+map, then only existing ones are strengthened. „🧊 3D-Ansicht“ opens a
+WebGL view (no library): drag to rotate, right-drag or shift-drag to pan,
+wheel or pinch to zoom, double click to fit; colour = height, a slider cuts
+off everything above a height to look into rooms, the robot is a green
+column. While open it reloads when `stand` moves. `GET /api/mapping/ortung`
+contains `raum3d` (as `GET /api/mapping/raum3d`). Not removed yet: people
+or doors that moved stay in the map until it is deleted.
+
+Colour (new 24.11.): the colour image of `MAP3D_COLOR_CAMERA` (the Orbbec's
+own) gives every point its colour if it was taken at most
+`MAP3D_COLOR_MAX_DT_S` from the depth image. Depth pixels are placed in the
+colour image with the same box as the overlay view `/tiefe/ueberlagert`
+(fields of view plus `DEPTH_OVERLAY_SHIFT_PX` / `DEPTH_OVERLAY_ZOOM`): if the
+overlay lines up, the colours do too; if colours sit beside the edges, adjust
+those two values. Per block a running average over about
+`MAP3D_COLOR_AVG_N` images. The view shows the real colours („echte
+Farben“, switchable to height colours); blocks without colour (older
+recordings) keep the height colour.
+
+Surfaces and raw recording (test branch `feat/3d-surfaces`, 24.11.):
+blocks are 3 cm (`MAP3D_VOXEL_M`, shown from `MAP3D_MIN_HITS` = 3 images).
+Every point gets a surface normal from its neighbours in the depth image
+(none across depth jumps larger than `MAP3D_NORMAL_MAX_JUMP_M` per pixel
+step), averaged per block. The view draws each block as a round disc along
+the surface with light shading („Flächen“, off = cubes as before). „⏺
+Rohaufnahme fürs 3D-Modell“ additionally stores every image that goes into
+the blocks in `<name>_roh/<stamp>/`: `NNNNN_tiefe.png` (16-bit, mm),
+`NNNNN_farbe.jpg`, `frames.jsonl` (per image `i`, `t`, `pose` [x, y,
+heading rad] in the map frame at capture time, `boden` [a, b, c] floor
+plane, `farbe` {`box` [x0, y0, w, h] of the depth image in the colour
+image, `groesse`}) and `meta.json` (depth size, fields of view, camera
+mounting, range, and `karte2d`: the 2D occupancy grid with `aufloesung`,
+`ursprung` [x, y], `breite`, `hoehe`, `frei_max`, `belegt_min`, `data_b64`
+int8 per cell, row 0 = lowest y; also in the live `meta` message). At most `MAP3D_RAW_MAX_FRAMES` images. Download as ZIP
+on `/map`; `python scripts/build_mesh.py <zip>` on a pc (needs `pip install
+open3d opencv-python numpy`) fuses them into a coloured mesh (`.ply`, TSDF
+fusion with marching cubes; options `--voxel`, `--trunc`, `--every`,
+`--show`). The script adds a grey floor at height 0 from the free cells of
+`karte2d` (the Astra often measures no shiny floor): thin lidar streaks are
+removed, only free regions the robot drove in are kept, gaps up to `--floor-holes` m² enclosed by floor are filled (furniture legs; `--floor-cell`
+tile size, `--no-floor`; `--karte-von HOST` fetches the map from
+`/api/mapping/map` for recordings without `karte2d`). Walk through the model in first person: `python scripts/walk_mesh.py <model>.ply` (W/A/S/D walk, arrow keys look, R/F eye height, C walls solid on/off, starts at the robot's first pose). Live: `python scripts/build_mesh.py --live 10.42.0.62` (also
+`pip install websockets`) connects to `WS /api/mapping/raum3d/live`, fuses
+every image as it arrives and shows the growing model in a window (surface
+refreshed every `--refresh` s, robot as a small coordinate cross); the
+received images are kept in `live_<time>/` in the raw recording format, the
+mesh goes to `live_<time>.ply` when the window is closed or on Ctrl+C. Each
+client has its own queue of `MAP3D_LIVE_QUEUE` images: a slow pc misses
+images, the robot never waits. `GET /api/mapping/raum3d` contains `live`
+(number of connected clients).
 
 **Choosing the camera (new 23.11.).** A selection field next to the
 panorama button on `/map` picks the camera; the default is

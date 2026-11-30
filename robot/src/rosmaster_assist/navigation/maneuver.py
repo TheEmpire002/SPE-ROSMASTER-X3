@@ -110,11 +110,16 @@ class Maneuver:
         self._value = 0.0
         self._text = ""
         self.succeeded = False
+        # the last command was ended by cancel() (a person, another mode), not by itself
+        self.cancelled = False
         self.announcement: str | None = None  # what it says when it did not work
         self._turning_since: float | None = None  # since when it has been turning (from standstill)
         self.finished = 0  # counts every self-ended command (for the server's message)
         # set by a sequence of turns (panorama) that reports by itself
         self.quiet = False
+        # correction rounds at the goal; None = MANEUVER_MAX_CORRECTIONS. the 3d
+        # scan needs no precise angle (its heading comes from the localization)
+        self.max_corrections: int | None = None
 
         # Lidar localization during the command, relative to the pose at the start.
         self._pose = (0.0, 0.0, 0.0)
@@ -163,6 +168,7 @@ class Maneuver:
         self._kind, self._value = category, value
         self._reason = None
         self.succeeded = False
+        self.cancelled = False
         self.announcement = None
         self._text = f"{describe(category, value)}: startet"
         self._task = asyncio.create_task(self._drive(category, value))
@@ -172,6 +178,7 @@ class Maneuver:
         if self._task is not None and not self._task.done():
             self._task.cancel()
             self._reason = reason
+            self.cancelled = True
             log.info("Drive command %s", reason)
         self._task = None
 
@@ -228,6 +235,7 @@ class Maneuver:
             self._matches = self._failures = 0
             detected = time.monotonic()
             corrections = 0
+            allowed = config.MANEUVER_MAX_CORRECTIONS if self.max_corrections is None else self.max_corrections
             blocked_since: float | None = None
             log.info("Drive command %s started", description)
 
@@ -251,12 +259,12 @@ class Maneuver:
                     # Otherwise correct; only once the corrections are used
                     # up does the normal tolerance suffice.
                     precise = self._reached(category, ex, ey, eth, config.MANEUVER_GOAL_SHARE)
-                    exhausted = corrections >= config.MANEUVER_MAX_CORRECTIONS
+                    exhausted = corrections >= allowed
                     if precise or (exhausted and self._reached(category, ex, ey, eth)):
                         self.succeeded = True
                         return self._end(f"{description} erledigt ({self._remainder(category, ex, ey, eth)})")
                     corrections += 1
-                    if corrections > config.MANEUVER_MAX_CORRECTIONS:
+                    if corrections > allowed:
                         return self._end(f"{description} fast erledigt ({self._remainder(category, ex, ey, eth)})",
                                           self._off_target(category, ex, ey, eth))
                     log.info("Drive command: measured at standstill, %s left -- correcting",
