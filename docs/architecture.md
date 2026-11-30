@@ -25,6 +25,13 @@
    └──────────────┘
 ```
 
+The server also delivers the browser pages from `webapp/`: the web app,
+`/map`, `/healthbot`, `/tests`, `/diagnose` and the presenter mode
+`/praesentation` (slides with live demos, its own small WebGL renderer in
+`robot3d.js` because the robot network has no internet). All of them are
+plain clients of the same API; none of them drives the motors past the
+watchdog.
+
 ## Guiding principles
 
 **1. One channel for everything.**

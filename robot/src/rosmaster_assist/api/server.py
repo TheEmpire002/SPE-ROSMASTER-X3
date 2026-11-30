@@ -1581,6 +1581,11 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         async def tests_page() -> HTMLResponse:
             return _page("tests.html")
 
+        # slides for showing the robot to an audience, live demos through the normal api
+        @app.get("/praesentation")
+        async def presenter_page() -> HTMLResponse:
+            return _page("praesentation.html")
+
         @app.get("/zustand")
         async def condition_page() -> RedirectResponse:
             # the live view now lives on the healthbot page, old bookmarks land there

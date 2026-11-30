@@ -2055,8 +2055,29 @@ run = json.load(urllib.request.urlopen(base + index["laeufe"][0]["pfad"] + "erge
 | `GET /einstellungen`         | the web app's settings page                     |
 | `GET /diagnose`, `GET /logs` | the web app's diagnostics page                  |
 | `GET /tests`, `GET /healthbot` | test runs and healthbot pages (see above); `GET /zustand` redirects to `/healthbot` |
+| `GET /praesentation`         | presenter mode: slides that show the robot station by station, with live demos (see below) |
 | `GET /static/...`            | its files (`webapp/`)                           |
 | `GET /docs`                  | automatically generated HTTP overview (FastAPI) |
+
+**Presenter mode (`/praesentation`).** A slide show for presenting the robot
+to an audience (`webapp/praesentation.*`, own WebGL model in
+`webapp/robot3d.js`, no internet needed). 13 stations: title, hardware,
+architecture, driving, lidar, map, 3D room, AI, interaction, speech,
+healthbot, Telegram, thanks. Each station shows live data and has buttons
+that send the normal commands over `/ws` (`move`, `turn`, `goto`, `home`,
+`collision`, `interaction_start`, `follow`, `say`, `health_check`, ...), so
+the watchdog and all limits apply as usual. It uses no new endpoints.
+
+| Key                              | Action                                         |
+| -------------------------------- | ---------------------------------------------- |
+| → · Space · PageDown · `n`       | next step or slide (clicker)                   |
+| ← · PageUp · `p`                 | back                                           |
+| Home / End                       | first / last slide                             |
+| Esc (or the „STOPP“ button)      | emergency stop: sends `stop` and `health_stop` |
+| `F`                              | full screen                                    |
+
+`#5` in the URL opens slide 5; `?alle` shows all steps at once (rehearsal).
+On the mock server the healthbot slide also offers the simulated person.
 
 ---
 
