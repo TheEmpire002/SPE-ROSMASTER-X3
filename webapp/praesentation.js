@@ -236,14 +236,20 @@ function showSteps(n, animate = true) {
   if (hook && hook.steps) hook.steps(shownSteps, before);
 }
 
-// --- interstitial between slides ---------------------------------------------------
-// the old slide fades out, then on the empty stage the lidar scans the next slide:
-// every ray stops at the first edge of its content and leaves a point, so its layout
-// appears as a point cloud before the slide itself fades in on top
-const scan = { active: false, pts: [], rects: [], words: [], rings: [], beam: null, cx: 960, cy: 540, dir: 1, lastP: 0, alpha: 0, text: 0, grid: 0, raf: 0, t0: 0 };
+// --- interstitials between slides -----------------------------------------------------
+// the old slide fades out, then on the empty stage a short animation builds the next slide
+// out of its own layout before the slide fades in on top. each slide picks a style that
+// fits its topic with data-transition (lidar scan, assembly, traces, drive, grid, ...)
+const scan = {
+  active: false, style: null, rects: [], cast: [], edges: [], words: [], rings: [], pts: [], data: null,
+  cx: 960, cy: 540, dir: 1, p: 0, lastP: 0, alpha: 0, text: 0, ui: 0, raf: 0, t0: 0,
+};
 const SCAN_RAY_DEG = 0.15;
+const SCAN_HITS = 4;
+const SCAN_MAX_EDGE_POINTS = 5000;
 const SCAN_GLYPHS = "ABCDEFGHJKLMNOPQRSTUVWXYZ0123456789#%&<>/";
 const MONO = "ui-monospace, Consolas, 'Courier New', monospace";
+const STAGE_BOX = { x: 0, y: 0, w: 1920, h: 1080, kind: "Feld" };
 
 function sweepOrigin(slide) {
   return (slide.dataset.sweep || "50% 50%").split(" ").map((v, i) => (parseFloat(v) / 100) * (i ? 1080 : 1920));
@@ -255,21 +261,48 @@ function stageRect(el) {
   return [(r.left - sb.left) / stageScale, (r.top - sb.top) / stageScale, r.width / stageScale, r.height / stageScale];
 }
 
-// boxes of the visible content in stage pixels, plus the screen border as the room walls
+function kindOf(el) {
+  if (el.matches("h1, h2")) return "Titel";
+  if (el.matches("button, .btn, .kb, .mode, .seg")) return "Knopf";
+  if (el.matches("canvas, img, svg, .frame, .phone")) return "Bild";
+  if (el.matches("p, .lead, li, .kicker, .bubble")) return "Text";
+  return "Feld";
+}
+
+// boxes of the visible content in stage pixels
 function scanTargets(slide) {
   const out = [];
   const sel = "h1, h2, .kicker, .lead, p, li, .btn, button, .chip, .stat, .fact, .kb, .frame, .card, .part, .seg, .loc, .mode, .bubble, .phone, img, svg, .visual canvas";
   for (const el of slide.querySelectorAll(sel)) {
     const [x, y, w, h] = stageRect(el);
     if (w < 6 || h < 6 || x > 1920 || y > 1080 || x + w < 0 || y + h < 0) continue;
-    out.push([x, y, w, h]);
+    out.push({ x, y, w, h, kind: kindOf(el) });
     if (out.length > 140) break;
   }
-  out.push([0, 0, 1920, 1080]);
   return out;
 }
 
-// the heading of the next slide, word by word, for the scrambled readout
+// points along the outlines of the boxes
+function scanEdges(rects) {
+  const total = rects.reduce((sum, r) => sum + 2 * (r.w + r.h), 0);
+  const spacing = Math.max(6, total / SCAN_MAX_EDGE_POINTS);
+  const pts = [];
+  for (const r of rects) {
+    const per = 2 * (r.w + r.h);
+    const n = Math.max(4, Math.round(per / spacing));
+    for (let i = 0; i < n; i++) {
+      let d = (i / n) * per, x, y;
+      if (d < r.w) { x = r.x + d; y = r.y; }
+      else if ((d -= r.w) < r.h) { x = r.x + r.w; y = r.y + d; }
+      else if ((d -= r.h) < r.w) { x = r.x + r.w - d; y = r.y + r.h; }
+      else { d -= r.w; x = r.x; y = r.y + r.h - d; }
+      pts.push({ x, y, r: Math.random() });
+    }
+  }
+  return pts;
+}
+
+// the heading of the next slide, word by word, for the decoding readout
 function scanWords(slide) {
   const head = slide.querySelector("h1, h2");
   if (!head) return [];
@@ -282,12 +315,11 @@ function scanWords(slide) {
   }).filter((w) => w.w > 0);
 }
 
-// distances along the ray to the first few box edges: the boxes act like glass,
-// so the scan shows more of the layout than a real lidar would
-const SCAN_HITS = 4;
+// distances along a ray to the first few box edges: the boxes act like glass,
+// so a scan shows more of the layout than a real lidar would
 function scanCast(cx, cy, dx, dy, rects) {
   const hits = [];
-  for (const [x, y, w, h] of rects) {
+  for (const { x, y, w, h } of rects) {
     if (dx) {
       for (const ex of [x, x + w]) {
         const t = (ex - cx) / dx;
@@ -304,25 +336,503 @@ function scanCast(cx, cy, dx, dy, rects) {
   return hits.sort((p, q) => p - q).slice(0, SCAN_HITS);
 }
 
-// 0 points up and runs clockwise; backwards the scan runs the other way
-function scanAngle(p) {
-  return -Math.PI / 2 + scan.dir * p * Math.PI * 2;
-}
-
-function scanAdvance(p) {
-  const step = SCAN_RAY_DEG / 360;
+function castFan(cx, cy, a0, a1, step) {
   const now = performance.now();
-  for (let q = scan.lastP; q < p; q += step) {
-    const a = scanAngle(q);
+  const n = Math.max(1, Math.ceil(Math.abs(a1 - a0) / step));
+  for (let k = 0; k < n; k++) {
+    const a = a0 + ((a1 - a0) * k) / n;
     const dx = Math.cos(a), dy = Math.sin(a);
-    scanCast(scan.cx, scan.cy, dx, dy, scan.rects).forEach((t, k) => {
-      scan.pts.push({ x: scan.cx + dx * t, y: scan.cy + dy * t, t0: now, near: k === 0 });
+    scanCast(cx, cy, dx, dy, scan.cast).forEach((t, i) => {
+      scan.pts.push({ x: cx + dx * t, y: cy + dy * t, t0: now, near: i === 0 });
     });
   }
-  scan.lastP = Math.max(scan.lastP, p);
-  scan.beam = p > 0 && p < 1 ? p : null;
-  scanKick();
 }
+
+const ease3 = (k) => 1 - Math.pow(1 - k, 3);
+const lerp = (a, b, k) => a + (b - a) * k;
+
+// hit points of a scan: a white flash that cools down to green
+function drawHits(ctx, now) {
+  for (const pt of scan.pts) {
+    const flash = Math.max(0, 1 - (now - pt.t0) / 250);
+    const a = scan.alpha * (0.75 + 0.25 * flash);
+    ctx.fillStyle = flash > 0.5 ? `rgba(225,255,248,${a})` : `rgba(0,255,185,${a})`;
+    const r = (pt.near ? 2.2 : 1.6) + 2 * flash;
+    ctx.fillRect(pt.x - r / 2, pt.y - r / 2, r, r);
+  }
+}
+
+function drawReadout(ctx, x, y, first, second) {
+  if (scan.ui < 0.01) return;
+  x = clamp(x, 150, 1560);
+  y = clamp(y, 120, 960);
+  ctx.font = `600 17px ${MONO}`;
+  ctx.fillStyle = `rgba(0,255,185,${0.9 * scan.ui})`;
+  ctx.fillText(first, x, y);
+  if (second) {
+    ctx.fillStyle = `rgba(179,179,190,${0.8 * scan.ui})`;
+    ctx.fillText(second, x, y + 24);
+  }
+}
+
+function drawRangeRings(ctx, cx, cy, now) {
+  if (scan.ui < 0.01) return;
+  ctx.strokeStyle = `rgba(0,193,182,${0.16 * scan.ui})`;
+  ctx.lineWidth = 1;
+  for (let r = 150; r < 2000; r += 150) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * (0.6 + 0.4 * scan.ui), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(cx - 2000, cy); ctx.lineTo(cx + 2000, cy);
+  ctx.moveTo(cx, cy - 2000); ctx.lineTo(cx, cy + 2000);
+  ctx.stroke();
+  // a tick ring that turns with the head
+  const spin = (now / 1000) * 1.5 * scan.dir;
+  ctx.strokeStyle = `rgba(0,255,185,${0.6 * scan.ui})`;
+  ctx.lineWidth = 2;
+  for (let k = 0; k < 48; k++) {
+    const a = spin + (k / 48) * Math.PI * 2;
+    const r0 = k % 4 ? 30 : 24;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    ctx.lineTo(cx + Math.cos(a) * 36, cy + Math.sin(a) * 36);
+    ctx.stroke();
+  }
+  ctx.fillStyle = `rgba(255,255,255,${scan.ui})`;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBeam(ctx, cx, cy, a, trailLength) {
+  const trail = trailLength * scan.dir;
+  const fan = ctx.createRadialGradient(cx, cy, 0, cx, cy, 1800);
+  fan.addColorStop(0, "rgba(0,255,185,0.28)");
+  fan.addColorStop(1, "rgba(0,255,185,0)");
+  // the fan fades towards its tail in a few slices
+  for (let k = 0; k < 6; k++) {
+    ctx.globalAlpha = (1 - k / 6) * 0.55 * scan.alpha;
+    const a0 = a - (trail * k) / 6, a1 = a - (trail * (k + 1)) / 6;
+    ctx.fillStyle = fan;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, 1800, Math.min(a0, a1), Math.max(a0, a1));
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.globalAlpha = scan.alpha;
+  const g = ctx.createLinearGradient(cx, cy, cx + Math.cos(a) * 2200, cy + Math.sin(a) * 2200);
+  g.addColorStop(0, "rgba(230,255,248,1)");
+  g.addColorStop(0.4, "rgba(0,255,185,0.7)");
+  g.addColorStop(1, "rgba(0,255,185,0)");
+  ctx.strokeStyle = g;
+  ctx.lineWidth = 3;
+  ctx.shadowColor = C.bright;
+  ctx.shadowBlur = 20;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(a) * 2200, cy + Math.sin(a) * 2200);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
+}
+
+// --- the styles ---
+const TRANSITIONS = {
+  // the lidar turns once and its rays find the edges of the next slide
+  lidar: {
+    duration: 1.0,
+    rings: true,
+    draw(ctx, p, now) {
+      const angle = (q) => -Math.PI / 2 + scan.dir * q * Math.PI * 2;
+      if (p > scan.lastP) { castFan(scan.cx, scan.cy, angle(scan.lastP), angle(p), (SCAN_RAY_DEG * Math.PI) / 180); scan.lastP = p; }
+      drawRangeRings(ctx, scan.cx, scan.cy, now);
+      ctx.globalCompositeOperation = "lighter";
+      if (p > 0 && p < 1) drawBeam(ctx, scan.cx, scan.cy, angle(p), 1.1);
+      drawHits(ctx, now);
+      ctx.globalCompositeOperation = "source-over";
+      drawReadout(ctx, scan.cx + 52, scan.cy + 40, `LIDAR-SCAN  ${String(Math.round(p * 360)).padStart(3, " ")}°`, `${scan.pts.length.toLocaleString("de-DE")} Punkte`);
+    },
+  },
+
+  // the parts fly in from all sides and click into place
+  assemble: {
+    duration: 1.1,
+    rings: true,
+    setup() {
+      for (const pt of scan.edges) {
+        const a = Math.random() * Math.PI * 2, d = 900 + Math.random() * 700;
+        pt.sx = 960 + Math.cos(a) * d;
+        pt.sy = 540 + Math.sin(a) * d;
+        pt.delay = pt.r * 0.45;
+      }
+    },
+    draw(ctx, p) {
+      ctx.globalCompositeOperation = "lighter";
+      let placed = 0;
+      ctx.lineWidth = 1.5;
+      for (const pt of scan.edges) {
+        const k = clamp((p - pt.delay) / 0.55, 0, 1);
+        if (k <= 0) continue;
+        const e = ease3(k), eb = ease3(Math.max(0, k - 0.12));
+        const x = lerp(pt.sx, pt.x, e), y = lerp(pt.sy, pt.y, e);
+        if (k < 1) {
+          ctx.strokeStyle = `rgba(0,255,185,${0.5 * scan.alpha})`;
+          ctx.beginPath();
+          ctx.moveTo(lerp(pt.sx, pt.x, eb), lerp(pt.sy, pt.y, eb));
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        } else placed++;
+        ctx.fillStyle = k < 1 ? `rgba(225,255,248,${scan.alpha})` : `rgba(0,255,185,${0.8 * scan.alpha})`;
+        ctx.fillRect(x - 1, y - 1, 2.2, 2.2);
+      }
+      ctx.globalCompositeOperation = "source-over";
+      const share = scan.edges.length ? placed / scan.edges.length : 1;
+      drawReadout(ctx, scan.cx + 30, scan.cy + 30, `AUFBAU  ${Math.round(share * 100)} %`, `${placed.toLocaleString("de-DE")} Teile`);
+    },
+  },
+
+  // traces run from one node to every element, packets travel along them
+  circuit: {
+    duration: 1.2,
+    rings: true,
+    setup() {
+      const rects = scan.rects.filter((r) => r.w < 1700).slice(0, 40);
+      scan.data = rects.map((r, i) => {
+        const tx = clamp(scan.cx, r.x + 12, r.x + r.w - 12);
+        const ty = scan.cy < r.y ? r.y : scan.cy > r.y + r.h ? r.y + r.h : r.y + r.h / 2;
+        // first along x, then along y, like a trace on a board
+        const path = [[scan.cx, scan.cy], [tx, scan.cy], [tx, ty]];
+        const len = Math.abs(tx - scan.cx) + Math.abs(ty - scan.cy);
+        return { r, path, len, delay: (i / Math.max(1, rects.length)) * 0.45 };
+      });
+    },
+    draw(ctx, p, now) {
+      let done = 0;
+      ctx.lineWidth = 1.5;
+      for (const c of scan.data) {
+        const k = clamp((p - c.delay) / 0.4, 0, 1);
+        if (k <= 0) continue;
+        const along = easeInOut(k) * c.len;
+        const [p0, p1, p2] = c.path;
+        const first = Math.abs(p1[0] - p0[0]);
+        const head = along <= first
+          ? [lerp(p0[0], p1[0], first ? along / first : 1), p0[1]]
+          : [p1[0], lerp(p1[1], p2[1], (along - first) / Math.max(1, c.len - first))];
+        ctx.strokeStyle = `rgba(0,193,182,${0.45 * scan.alpha})`;
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        if (along > first) { ctx.lineTo(p1[0], p1[1]); }
+        ctx.lineTo(head[0], head[1]);
+        ctx.stroke();
+        // the element lights up once the trace has arrived
+        if (k >= 1) {
+          done++;
+          const age = clamp((now - (c.arrived || (c.arrived = now))) / 350, 0, 1);
+          const per = 2 * (c.r.w + c.r.h);
+          ctx.strokeStyle = `rgba(0,255,185,${0.85 * scan.alpha})`;
+          ctx.setLineDash([per * age, per]);
+          ctx.strokeRect(c.r.x, c.r.y, c.r.w, c.r.h);
+          ctx.setLineDash([]);
+          ctx.fillStyle = `rgba(0,255,185,${scan.alpha})`;
+          ctx.beginPath();
+          ctx.arc(p2[0], p2[1], 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.globalCompositeOperation = "lighter";
+          ctx.fillStyle = `rgba(225,255,248,${scan.alpha})`;
+          ctx.shadowColor = C.bright;
+          ctx.shadowBlur = 14;
+          ctx.beginPath();
+          ctx.arc(head[0], head[1], 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.globalCompositeOperation = "source-over";
+        }
+      }
+      ctx.fillStyle = `rgba(255,255,255,${scan.ui})`;
+      ctx.fillRect(scan.cx - 7, scan.cy - 7, 14, 14);
+      drawReadout(ctx, scan.cx + 30, scan.cy + 34, `VERBINDE  ${done}/${scan.data.length}`, "WebSocket /ws");
+    },
+  },
+
+  // a small robi strafes across the stage and scans while it drives
+  drive: {
+    duration: 1.3,
+    ease: "power1.inOut",
+    setup() {
+      const ltr = scan.dir > 0;
+      const a = ltr ? [-120, 860] : [2040, 260], d = ltr ? [2040, 260] : [-120, 860];
+      scan.data = { a, b: [ltr ? 700 : 1300, 980], c: [ltr ? 1200 : 700, 120], d, trail: [], spin: 0 };
+    },
+    draw(ctx, p, now) {
+      const D = scan.data;
+      const at = (t) => {
+        const u = 1 - t;
+        return [0, 1].map((i) => u * u * u * D.a[i] + 3 * u * u * t * D.b[i] + 3 * u * t * t * D.c[i] + t * t * t * D.d[i]);
+      };
+      const [x, y] = at(p);
+      if (p > scan.lastP) {
+        // the head turns fast while robi drives
+        const s0 = D.spin, s1 = p * Math.PI * 16;
+        castFan(x, y, s0, s1, 0.02);
+        D.spin = s1;
+        D.trail.push([x, y]);
+        scan.lastP = p;
+      }
+      // wheel tracks: the body keeps facing forward, mecanum wheels drive it sideways
+      ctx.strokeStyle = `rgba(0,193,182,${0.35 * scan.alpha})`;
+      ctx.lineWidth = 2;
+      for (const off of [-16, 16]) {
+        ctx.beginPath();
+        D.trail.forEach(([tx, ty], i) => (i ? ctx.lineTo(tx, ty + off) : ctx.moveTo(tx, ty + off)));
+        ctx.stroke();
+      }
+      ctx.globalCompositeOperation = "lighter";
+      drawHits(ctx, now);
+      ctx.globalCompositeOperation = "source-over";
+      if (p > 0 && p < 1) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(Math.sin(p * Math.PI * 2) * 0.08);
+        ctx.fillStyle = "#33384f";
+        ctx.strokeStyle = C.bright;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-34, -24, 68, 48, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#15172b";
+        for (const [wx, wy] of [[-24, -30], [12, -30], [-24, 22], [12, 22]]) ctx.fillRect(wx, wy, 14, 8);
+        ctx.fillStyle = C.bright;
+        ctx.fillRect(28, -12, 6, 24);
+        ctx.fillStyle = "#fff";
+        ctx.beginPath();
+        ctx.arc(0, 0, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      drawReadout(ctx, x + 50, y + 44, `FAHRT  ${(p * 4.8).toFixed(1).replace(".", ",")} m`, "vy 0,40 m/s · seitwärts");
+    },
+  },
+
+  // an occupancy grid fills in from robi's position, walls light up
+  grid: {
+    duration: 1.1,
+    rings: true,
+    setup() {
+      const S = 20;
+      const walls = new Set();
+      for (const pt of scan.edges) walls.add(`${Math.floor(pt.x / S)},${Math.floor(pt.y / S)}`);
+      const cells = [];
+      for (let gy = 0; gy < 1080 / S; gy++) {
+        for (let gx = 0; gx < 1920 / S; gx++) {
+          const x = gx * S, y = gy * S;
+          cells.push({ x, y, wall: walls.has(`${gx},${gy}`), d: Math.hypot(x + S / 2 - scan.cx, y + S / 2 - scan.cy) });
+        }
+      }
+      scan.data = { S, cells, max: Math.max(...cells.map((c) => c.d)) };
+    },
+    draw(ctx, p) {
+      const { S, cells, max } = scan.data;
+      const front = p * (max + 120);
+      let known = 0;
+      for (const c of cells) {
+        if (c.d > front) continue;
+        known++;
+        const edge = clamp(1 - (front - c.d) / 120, 0, 1);
+        if (c.wall) ctx.fillStyle = `rgba(0,255,185,${(0.75 + 0.25 * edge) * scan.alpha})`;
+        else ctx.fillStyle = `rgba(0,193,182,${(0.05 + 0.25 * edge) * scan.alpha})`;
+        ctx.fillRect(c.x + 1, c.y + 1, S - 2, S - 2);
+      }
+      // robi's pose in the map
+      if (scan.ui > 0.01) {
+        ctx.save();
+        ctx.translate(scan.cx, scan.cy);
+        ctx.fillStyle = `rgba(255,255,255,${scan.ui})`;
+        ctx.beginPath();
+        ctx.moveTo(22, 0); ctx.lineTo(-12, -13); ctx.lineTo(-6, 0); ctx.lineTo(-12, 13);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      drawReadout(ctx, scan.cx + 40, scan.cy + 40, `KARTE  ${Math.round((known / cells.length) * 100)} %`, "5 cm pro Zelle");
+    },
+  },
+
+  // the layout tilts up out of the depth, with walls that sink into the plane
+  depth: {
+    duration: 1.2,
+    ease: "power2.out",
+    draw(ctx, p) {
+      const e = p;
+      const tilt = (1 - e) * 1.1, yaw = (1 - e) * 0.55 * scan.dir;
+      const f = 1500, push = (1 - e) * 700, wall = (1 - e) * 70;
+      const ct = Math.cos(tilt), st = Math.sin(tilt), cyw = Math.cos(yaw), syw = Math.sin(yaw);
+      const project = (x, y, z) => {
+        let X = x - 960, Y = y - 540, Z = z;
+        const X1 = X * cyw + Z * syw, Z1 = -X * syw + Z * cyw;
+        const Y2 = Y * ct - Z1 * st, Z2 = Y * st + Z1 * ct;
+        const s = f / (f + Z2 + push);
+        return [960 + X1 * s, 540 + Y2 * s];
+      };
+      ctx.globalCompositeOperation = "lighter";
+      ctx.lineWidth = 1.2;
+      for (const pt of scan.edges) {
+        const [bx, by] = project(pt.x, pt.y, 0);
+        const shade = clamp(pt.y / 1080, 0, 1);
+        const col = `${Math.round(lerp(0, 0, shade))},${Math.round(lerp(153, 255, shade))},${Math.round(lerp(153, 185, shade))}`;
+        if (wall > 1) {
+          const [tx, ty] = project(pt.x, pt.y, -wall);
+          ctx.strokeStyle = `rgba(${col},${0.25 * scan.alpha})`;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(tx, ty);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(${col},${0.9 * scan.alpha})`;
+          ctx.fillRect(tx - 1, ty - 1, 2, 2);
+        }
+        ctx.fillStyle = `rgba(${col},${0.8 * scan.alpha})`;
+        ctx.fillRect(bx - 1, by - 1, 2, 2);
+      }
+      ctx.globalCompositeOperation = "source-over";
+      drawReadout(ctx, 150, 930, `TIEFE  ${Math.round(wall)} cm`, `${scan.edges.length.toLocaleString("de-DE")} Punkte · 3-cm-Würfel`);
+    },
+  },
+
+  // a scan line runs down and puts labelled boxes on everything it recognises
+  detect: {
+    duration: 1.1,
+    ease: "none",
+    setup() {
+      scan.data = scan.rects.filter((r) => r.w < 1700 && r.h < 950).slice(0, 36).map((r) => ({ r, conf: 0.86 + Math.random() * 0.13, seen: 0 }));
+    },
+    draw(ctx, p, now) {
+      const line = p * 1180 - 50;
+      const band = ctx.createLinearGradient(0, line - 90, 0, line);
+      band.addColorStop(0, "rgba(0,255,185,0)");
+      band.addColorStop(1, `rgba(0,255,185,${0.18 * scan.alpha})`);
+      ctx.fillStyle = band;
+      ctx.fillRect(0, line - 90, 1920, 90);
+      ctx.fillStyle = `rgba(0,255,185,${0.9 * scan.alpha})`;
+      ctx.fillRect(0, line, 1920, 2);
+      let found = 0;
+      for (const d of scan.data) {
+        if (line < d.r.y) continue;
+        if (!d.seen) d.seen = now;
+        found++;
+        const k = clamp((now - d.seen) / 260, 0, 1);
+        const { x, y, w, h } = d.r;
+        const col = d.r.kind === "Knopf" ? "255,144,0" : d.r.kind === "Bild" ? "0,230,220" : "0,255,185";
+        const corner = Math.min(22, w / 3, h / 3) * ease3(k);
+        ctx.strokeStyle = `rgba(${col},${scan.alpha})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (const [cx, cy, sx, sy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) {
+          ctx.moveTo(cx + sx * corner, cy);
+          ctx.lineTo(cx, cy);
+          ctx.lineTo(cx, cy + sy * corner);
+        }
+        ctx.stroke();
+        ctx.fillStyle = `rgba(${col},${0.06 * scan.alpha})`;
+        ctx.fillRect(x, y, w, h);
+        if (k > 0.4 && w > 50) {
+          const label = `${d.r.kind} ${d.conf.toFixed(2).replace(".", ",")}`;
+          ctx.font = `600 13px ${MONO}`;
+          const tw = ctx.measureText(label).width + 10;
+          ctx.fillStyle = `rgba(${col},${0.85 * scan.alpha})`;
+          ctx.fillRect(x, y - 18, tw, 17);
+          ctx.fillStyle = `rgba(0,0,40,${scan.alpha})`;
+          ctx.fillText(label, x + 5, y - 15);
+        }
+      }
+      drawReadout(ctx, 150, 930, `ERKANNT  ${found} Objekte`, "Hailo-10H · 40 TOPS");
+    },
+  },
+
+  // a sound wave runs across and turns into the layout
+  wave: {
+    duration: 1.2,
+    ease: "none",
+    draw(ctx, p, now) {
+      const t = now / 1000;
+      const amp = 120 * Math.sin(Math.min(1, p * 2.2) * Math.PI * 0.5) * (1 - 0.6 * p);
+      const waveY = (x) => scan.cy + amp * Math.sin(x * 0.011 + t * 9) * Math.sin(x * 0.0023 + t * 2.3);
+      // the wave line itself
+      ctx.globalCompositeOperation = "lighter";
+      ctx.strokeStyle = `rgba(0,255,185,${0.8 * (1 - p) * scan.alpha})`;
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = C.bright;
+      ctx.shadowBlur = 16;
+      ctx.beginPath();
+      for (let x = 0; x <= 1920; x += 8) (x ? ctx.lineTo(x, waveY(x)) : ctx.moveTo(x, waveY(x)));
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      // the points ride on the wave and peel off into place from left to right
+      for (const pt of scan.edges) {
+        const k = easeInOut(clamp(p * 1.7 - (pt.x / 1920) * 0.7, 0, 1));
+        const x = pt.x, y = lerp(waveY(pt.x), pt.y, k);
+        ctx.fillStyle = k < 1 ? `rgba(225,255,248,${0.7 * scan.alpha})` : `rgba(0,255,185,${0.8 * scan.alpha})`;
+        ctx.fillRect(x - 1, y - 1, 2, 2);
+      }
+      ctx.globalCompositeOperation = "source-over";
+      // level bars in the readout
+      const bars = Array.from({ length: 10 }, (_, i) => (Math.abs(Math.sin(t * 7 + i * 1.7)) * amp > 30 ? "▮" : "▯")).join("");
+      drawReadout(ctx, 150, 930, `HÖRT ZU  ${bars}`, "„Robi …“ · Vosk offline");
+    },
+  },
+
+  // an ecg line runs across, each beat reveals the layout behind it
+  pulse: {
+    duration: 1.3,
+    ease: "none",
+    draw(ctx, p) {
+      const head = p * 2120 - 100;
+      const base = scan.cy;
+      const ecg = (x) => {
+        const ph = ((x % 420) + 420) % 420;
+        if (ph > 150 && ph < 175) return -18 * Math.sin(((ph - 150) / 25) * Math.PI);
+        if (ph > 195 && ph < 205) return 30 * ((ph - 195) / 10);
+        if (ph > 205 && ph < 218) return 30 - 250 * ((ph - 205) / 13);
+        if (ph > 218 && ph < 232) return -220 + 280 * ((ph - 218) / 14);
+        if (ph > 232 && ph < 240) return 60 - 60 * ((ph - 232) / 8);
+        if (ph > 275 && ph < 320) return -26 * Math.sin(((ph - 275) / 45) * Math.PI);
+        return 0;
+      };
+      // the revealed layout behind the head
+      ctx.globalCompositeOperation = "lighter";
+      for (const pt of scan.edges) {
+        if (pt.x > head) continue;
+        const fresh = clamp(1 - (head - pt.x) / 160, 0, 1);
+        ctx.fillStyle = fresh > 0.6 ? `rgba(225,255,248,${scan.alpha})` : `rgba(0,255,185,${0.8 * scan.alpha})`;
+        ctx.fillRect(pt.x - 1, pt.y - 1, 2 + fresh * 2, 2 + fresh * 2);
+      }
+      // the trace, fading behind the head like on a monitor
+      ctx.lineWidth = 3;
+      ctx.shadowColor = C.bright;
+      ctx.shadowBlur = 14;
+      const from = Math.max(0, head - 900);
+      for (let x = from; x < head; x += 6) {
+        const a = clamp(1 - (head - x) / 900, 0, 1);
+        ctx.strokeStyle = `rgba(0,255,185,${a * scan.alpha})`;
+        ctx.beginPath();
+        ctx.moveTo(x, base + ecg(x));
+        ctx.lineTo(x + 6, base + ecg(x + 6));
+        ctx.stroke();
+      }
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = `rgba(255,255,255,${scan.alpha})`;
+      ctx.beginPath();
+      ctx.arc(head, base + ecg(head), 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalCompositeOperation = "source-over";
+      const bpm = 70 + Math.round(4 * Math.sin(p * 9));
+      drawReadout(ctx, head + 24, base + 60, `PULS  ${bpm} /min`, "Healthbot prüft");
+    },
+  },
+};
 
 function scanKick() {
   if (!scan.raf) scan.raf = requestAnimationFrame(scanFrame);
@@ -334,103 +844,23 @@ function scanFrame() {
   ctx.clearRect(0, 0, 1920, 1080);
   const now = performance.now();
   scan.rings = scan.rings.filter((r) => now - r.t0 < r.life);
-  const { cx, cy } = scan;
-
-  // range rings and a crosshair around the lidar
-  if (scan.grid > 0.01) {
-    ctx.strokeStyle = `rgba(0,193,182,${0.16 * scan.grid})`;
-    ctx.lineWidth = 1;
-    for (let r = 150; r < 2000; r += 150) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (0.6 + 0.4 * scan.grid), 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.moveTo(cx - 2000, cy); ctx.lineTo(cx + 2000, cy);
-    ctx.moveTo(cx, cy - 2000); ctx.lineTo(cx, cy + 2000);
-    ctx.stroke();
-    // a tick ring that turns with the head
-    const spin = (now / 1000) * 1.5 * scan.dir;
-    ctx.strokeStyle = `rgba(0,255,185,${0.6 * scan.grid})`;
-    ctx.lineWidth = 2;
-    for (let k = 0; k < 48; k++) {
-      const a = spin + (k / 48) * Math.PI * 2;
-      const r0 = k % 4 ? 30 : 24;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-      ctx.lineTo(cx + Math.cos(a) * 36, cy + Math.sin(a) * 36);
-      ctx.stroke();
-    }
-  }
-
-  ctx.globalCompositeOperation = "lighter";
-  // trailing fan and beam
-  if (scan.beam != null) {
-    const a = scanAngle(scan.beam);
-    const trail = 1.1 * scan.dir;
-    const fan = ctx.createRadialGradient(cx, cy, 0, cx, cy, 1800);
-    fan.addColorStop(0, "rgba(0,255,185,0.28)");
-    fan.addColorStop(1, "rgba(0,255,185,0)");
-    // the fan fades towards its tail in a few slices
-    for (let k = 0; k < 6; k++) {
-      ctx.globalAlpha = (1 - k / 6) * 0.55;
-      const a0 = a - (trail * k) / 6, a1 = a - (trail * (k + 1)) / 6;
-      ctx.fillStyle = fan;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, 1800, Math.min(a0, a1), Math.max(a0, a1));
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-    const g = ctx.createLinearGradient(cx, cy, cx + Math.cos(a) * 2200, cy + Math.sin(a) * 2200);
-    g.addColorStop(0, "rgba(230,255,248,1)");
-    g.addColorStop(0.4, "rgba(0,255,185,0.7)");
-    g.addColorStop(1, "rgba(0,255,185,0)");
-    ctx.strokeStyle = g;
-    ctx.lineWidth = 3;
-    ctx.shadowColor = C.bright;
-    ctx.shadowBlur = 20;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(a) * 2200, cy + Math.sin(a) * 2200);
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-  }
-
-  // the points stay while the slide forms: a white flash that cools down to green
-  for (const pt of scan.pts) {
-    const age = (now - pt.t0) / 1000;
-    const flash = Math.max(0, 1 - age / 0.25);
-    const a = scan.alpha * (0.75 + 0.25 * flash);
-    ctx.fillStyle = flash > 0.5 ? `rgba(225,255,248,${a})` : `rgba(0,255,185,${a})`;
-    const r = (pt.near ? 2.2 : 1.6) + 2 * flash;
-    ctx.fillRect(pt.x - r / 2, pt.y - r / 2, r, r);
-  }
+  ctx.textBaseline = "top";
+  if (scan.style) scan.style.draw(ctx, scan.p, now);
 
   // echo rings
+  ctx.globalCompositeOperation = "lighter";
   for (const ring of scan.rings) {
     const k = (now - ring.t0) / ring.life;
-    const e = 1 - Math.pow(1 - k, 3);
     ctx.strokeStyle = `rgba(0,255,185,${0.6 * (1 - k)})`;
     ctx.lineWidth = 1.5 + 8 * (1 - k);
     ctx.beginPath();
-    ctx.arc(ring.x, ring.y, 20 + e * ring.r, 0, Math.PI * 2);
+    ctx.arc(ring.x, ring.y, 20 + ease3(k) * ring.r, 0, Math.PI * 2);
     ctx.stroke();
   }
   ctx.globalCompositeOperation = "source-over";
 
-  // the lidar head
-  if (scan.grid > 0.01) {
-    ctx.fillStyle = `rgba(255,255,255,${scan.grid})`;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
   // the heading of the next slide decodes word by word where it will stand
   const since = (now - scan.t0) / 1000;
-  ctx.textBaseline = "top";
   ctx.save();
   for (const w of scan.words) {
     const start = 0.45 + w.i * 0.07;
@@ -447,61 +877,52 @@ function scanFrame() {
   }
   ctx.restore();
 
-  // live readout next to the head
-  if (scan.grid > 0.01) {
-    const deg = Math.round((scan.beam == null ? 1 : scan.beam) * 360);
-    const tx = clamp(cx + 52, 150, 1600), ty = clamp(cy + 40, 120, 1000);
-    ctx.font = `600 17px ${MONO}`;
-    ctx.fillStyle = `rgba(0,255,185,${0.9 * scan.grid})`;
-    ctx.fillText(`LIDAR-SCAN  ${String(deg).padStart(3, " ")}°`, tx, ty);
-    ctx.fillStyle = `rgba(179,179,190,${0.8 * scan.grid})`;
-    ctx.fillText(`${scan.pts.length.toLocaleString("de-DE")} Punkte`, tx, ty + 24);
-  }
-
   if (scan.active || scan.rings.length) scanKick();
   else ctx.clearRect(0, 0, 1920, 1080);
 }
 
 let scanTimeline = null;
-function interstitial(previous, slide, forward, onDone) {
+function interstitial(previous, slide, forward) {
   if (scanTimeline) scanTimeline.kill();
+  const style = TRANSITIONS[slide.dataset.transition] || TRANSITIONS.lidar;
   [scan.cx, scan.cy] = sweepOrigin(slide);
+  scan.style = style;
   scan.dir = forward ? 1 : -1;
   scan.pts = [];
+  scan.p = 0;
   scan.lastP = 0;
-  scan.beam = null;
   scan.alpha = 1;
   scan.text = 1;
-  scan.grid = 0;
+  scan.ui = 0;
+  scan.data = null;
   scan.rects = scanTargets(slide);
+  scan.cast = [...scan.rects, STAGE_BOX];
+  scan.edges = scanEdges(scan.rects);
   scan.words = scanWords(slide);
+  if (style.setup) style.setup();
   scan.active = true;
   scan.t0 = performance.now() + 250;
   gsap.set(slide, { opacity: 0 });
-  const turn = forward ? 1.0 : 0.85;
-  const box = { p: 0 };
-  const tl = gsap.timeline({
-    onComplete: () => { scan.active = false; scanTimeline = null; onDone(); },
-  });
+  const run = style.duration * (forward ? 1 : 0.85);
+  const tl = gsap.timeline({ onComplete: () => { scan.active = false; scanTimeline = null; } });
   scanTimeline = tl;
   tl.to(previous, { opacity: 0, scale: 0.98, duration: 0.25, ease: "power1.in", transformOrigin: "50% 50%" }, 0)
     .add(() => {
       previous.classList.remove("leaving");
       gsap.set(previous, { clearProps: "opacity,transform" });
-      scan.rings.push({ x: scan.cx, y: scan.cy, t0: performance.now(), life: 600, r: 160 });
+      if (style.rings) scan.rings.push({ x: scan.cx, y: scan.cy, t0: performance.now(), life: 600, r: 160 });
     }, 0.25)
-    .to(scan, { grid: 1, duration: 0.35, ease: "power2.out" }, 0.2)
-    .to(box, { p: 1, duration: turn, ease: "power1.inOut", onUpdate: () => scanAdvance(box.p) }, 0.25)
+    .to(scan, { ui: 1, duration: 0.35, ease: "power2.out" }, 0.2)
+    .to(scan, { p: 1, duration: run, ease: style.ease || "power1.inOut" }, 0.25)
     .add(() => {
-      scanAdvance(1);
-      scan.rings.push({ x: scan.cx, y: scan.cy, t0: performance.now(), life: 900, r: 2000 });
-    }, 0.25 + turn)
-    // the slide forms where its points are, then the points and the rings go
-    .to(slide, { opacity: 1, duration: 0.5, ease: "power2.out" }, 0.25 + turn - 0.1)
-    .to(scan, { text: 0, duration: 0.25, ease: "power1.out" }, 0.25 + turn - 0.1)
-    .to(scan, { alpha: 0, grid: 0, duration: 0.6, ease: "power2.in" }, 0.25 + turn);
+      if (style.rings) scan.rings.push({ x: scan.cx, y: scan.cy, t0: performance.now(), life: 900, r: 2000 });
+    }, 0.25 + run)
+    // the slide forms on top of its outline, then the effect goes
+    .to(slide, { opacity: 1, duration: 0.5, ease: "power2.out" }, 0.25 + run - 0.1)
+    .to(scan, { text: 0, duration: 0.25, ease: "power1.out" }, 0.25 + run - 0.1)
+    .to(scan, { alpha: 0, ui: 0, duration: 0.6, ease: "power2.in" }, 0.25 + run);
   scanKick();
-  return 0.25 + turn - 0.05;
+  return 0.25 + run - 0.05;
 }
 
 // entry choreography of a slide
@@ -558,7 +979,7 @@ function go(index, allSteps = false) {
   let delay = 0;
   const scanned = Boolean(previous && hasGsap && !SHOT);
   if (scanned) {
-    delay = interstitial(previous, slide, forward, () => {});
+    delay = interstitial(previous, slide, forward);
     // the dot grid drifts a little per slide, which gives depth
     gsap.to(".bg-dots", { backgroundPosition: `${-index * 46}px ${index * 12}px`, duration: 1.6, ease: "sine.inOut" });
   } else if (previous) {

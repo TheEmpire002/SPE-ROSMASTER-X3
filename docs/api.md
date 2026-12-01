@@ -2068,8 +2068,11 @@ that send the normal commands over `/ws` (`move`, `turn`, `goto`, `home`,
 `collision`, `interaction_start`, `follow`, `say`, `health_check`, ...), so
 the watchdog and all limits apply as usual. It uses no new endpoints.
 
-The look follows the team's slide deck (Siemens colours, lidar-sweep
-transitions between slides). Animations use GSAP 3.13 (free standard
+The look follows the team's slide deck (Siemens colours, animated
+interstitials between slides). Each `<section>` picks its interstitial with
+`data-transition` (`lidar` default, `assemble`, `circuit`, `drive`, `grid`,
+`depth`, `detect`, `wave`, `pulse`; the styles live in the `TRANSITIONS` map
+in `praesentation.js`) and its origin point with `data-sweep`. Animations use GSAP 3.13 (free standard
 license), stored in `webapp/vendor/` because the robot network has no
 internet. `webapp/presenter-data/` holds the recorded office map and the
 office point cloud from the deck (title slide, 3D slide). The page is a
