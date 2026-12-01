@@ -236,42 +236,159 @@ function showSteps(n, animate = true) {
   if (hook && hook.steps) hook.steps(shownSteps, before);
 }
 
-// the beam that rides on the edge of the sweep mask
-function drawSweepBeam(slide, progress) {
-  const cv = $("sweep-line");
-  const ctx = cv.getContext("2d");
+// --- transition effects on the sweep canvas ----------------------------------------
+// the beam behaves like the real lidar: every ray stops at the first edge of the
+// new slide's content and leaves a fading hit point there
+const sweepFx = { pts: [], rings: [], rects: [], beam: null, raf: 0, cx: 960, cy: 540, dir: 1, lastP: 0 };
+const SWEEP_RAY_DEG = 0.6;
+const SWEEP_HIT_LIFE_S = 1.1;
+
+function sweepOrigin(slide) {
+  return (slide.dataset.sweep || "50% 50%").split(" ").map((v, i) => (parseFloat(v) / 100) * (i ? 1080 : 1920));
+}
+
+// boxes of the visible content in stage pixels, plus the screen border as the room walls
+function sweepTargets(slide) {
+  const sb = $("stage").getBoundingClientRect();
+  const out = [];
+  const sel = "h1, h2, .kicker, .lead, p, li, .btn, button, .chip, .stat, .fact, .kb, .frame, .card, .part, .seg, .loc, .mode, .bubble, .phone, img, svg, .visual canvas";
+  for (const el of slide.querySelectorAll(sel)) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) continue;
+    const x = (r.left - sb.left) / stageScale, y = (r.top - sb.top) / stageScale;
+    const w = r.width / stageScale, h = r.height / stageScale;
+    if (x > 1920 || y > 1080 || x + w < 0 || y + h < 0) continue;
+    out.push([x, y, w, h]);
+    if (out.length > 120) break;
+  }
+  out.push([0, 0, 1920, 1080]);
+  return out;
+}
+
+// distance along the ray to the first box edge
+function sweepCast(cx, cy, dx, dy, rects) {
+  let best = 3000;
+  for (const [x, y, w, h] of rects) {
+    if (dx) {
+      for (const ex of [x, x + w]) {
+        const t = (ex - cx) / dx;
+        if (t > 1 && t < best) { const yy = cy + t * dy; if (yy >= y && yy <= y + h) best = t; }
+      }
+    }
+    if (dy) {
+      for (const ey of [y, y + h]) {
+        const t = (ey - cy) / dy;
+        if (t > 1 && t < best) { const xx = cx + t * dx; if (xx >= x && xx <= x + w) best = t; }
+      }
+    }
+  }
+  return best;
+}
+
+// conic-gradient 0deg points up and runs clockwise; backwards the sweep runs the other way
+function sweepAngle(p) {
+  return -Math.PI / 2 + sweepFx.dir * p * Math.PI * 2;
+}
+
+function sweepAdvance(p) {
+  const fx = sweepFx;
+  const step = SWEEP_RAY_DEG / 360;
+  const now = performance.now();
+  for (let q = fx.lastP; q < p; q += step) {
+    const a = sweepAngle(q);
+    const dx = Math.cos(a), dy = Math.sin(a);
+    const t = sweepCast(fx.cx, fx.cy, dx, dy, fx.rects);
+    if (t < 2900) fx.pts.push({ x: fx.cx + dx * t, y: fx.cy + dy * t, t0: now + Math.random() * 60, near: t < 700 });
+  }
+  fx.lastP = Math.max(fx.lastP, p);
+  fx.beam = p > 0 && p < 1 ? p : null;
+  sweepKick();
+}
+
+function sweepKick() {
+  if (!sweepFx.raf) sweepFx.raf = requestAnimationFrame(sweepFrame);
+}
+
+function sweepFrame() {
+  const fx = sweepFx;
+  fx.raf = 0;
+  const ctx = $("sweep-line").getContext("2d");
   ctx.clearRect(0, 0, 1920, 1080);
-  if (progress <= 0 || progress >= 1) return;
-  const [cx, cy] = (slide.dataset.sweep || "50% 50%").split(" ").map((v, i) => (parseFloat(v) / 100) * (i ? 1080 : 1920));
-  // conic-gradient 0deg points up and runs clockwise
-  const a = -Math.PI / 2 + progress * Math.PI * 2;
+  const now = performance.now();
+  fx.pts = fx.pts.filter((pt) => now - pt.t0 < SWEEP_HIT_LIFE_S * 1000);
+  fx.rings = fx.rings.filter((r) => now - r.t0 < r.life);
+  ctx.globalCompositeOperation = "lighter";
+  // hit points: a white flash that cools down to bright green
+  for (const pt of fx.pts) {
+    const age = Math.max(0, (now - pt.t0) / 1000) / SWEEP_HIT_LIFE_S;
+    const k = 1 - age;
+    ctx.fillStyle = age < 0.08 ? `rgba(220,255,245,${k})` : `rgba(0,255,185,${0.85 * k * k})`;
+    const r = 1.6 + (pt.near ? 1.2 : 0.6) * k;
+    ctx.fillRect(pt.x - r, pt.y - r, r * 2, r * 2);
+    ctx.fillStyle = `rgba(0,255,185,${0.12 * k})`;
+    ctx.fillRect(pt.x - r * 3, pt.y - r * 3, r * 6, r * 6);
+  }
+  // echo rings from the lidar position
+  for (const ring of fx.rings) {
+    const k = (now - ring.t0) / ring.life;
+    const e = 1 - Math.pow(1 - k, 3);
+    ctx.strokeStyle = `rgba(0,255,185,${0.55 * (1 - k)})`;
+    ctx.lineWidth = 2 + 10 * (1 - k);
+    ctx.beginPath();
+    ctx.arc(ring.x, ring.y, 30 + e * ring.r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalCompositeOperation = "source-over";
+  if (fx.beam != null) drawSweepBeam(ctx, fx.cx, fx.cy, sweepAngle(fx.beam));
+  if (fx.pts.length || fx.rings.length || fx.beam != null) sweepKick();
+}
+
+function drawSweepBeam(ctx, cx, cy, a) {
   const r = 2400;
-  const g = ctx.createLinearGradient(cx, cy, cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-  g.addColorStop(0, "rgba(0,255,185,0.95)");
-  g.addColorStop(1, "rgba(0,255,185,0)");
-  ctx.strokeStyle = g;
-  ctx.lineWidth = 3;
-  ctx.shadowColor = C.bright;
-  ctx.shadowBlur = 18;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-  ctx.stroke();
-  // a soft fan behind the beam
-  ctx.shadowBlur = 0;
-  const fan = ctx.createRadialGradient(cx, cy, 0, cx, cy, 1400);
-  fan.addColorStop(0, "rgba(0,255,185,0.16)");
+  const fan = ctx.createRadialGradient(cx, cy, 0, cx, cy, 1500);
+  fan.addColorStop(0, "rgba(0,255,185,0.15)");
   fan.addColorStop(1, "rgba(0,255,185,0)");
   ctx.fillStyle = fan;
   ctx.beginPath();
   ctx.moveTo(cx, cy);
-  ctx.arc(cx, cy, 1400, a - 0.45, a);
+  // the fan trails behind the beam
+  const trail = 0.32 * sweepFx.dir;
+  ctx.arc(cx, cy, 1500, Math.min(a - trail, a), Math.max(a - trail, a));
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = C.bright;
+  const g = ctx.createLinearGradient(cx, cy, cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  g.addColorStop(0, "rgba(220,255,245,1)");
+  g.addColorStop(0.35, "rgba(0,255,185,0.8)");
+  g.addColorStop(1, "rgba(0,255,185,0)");
+  ctx.strokeStyle = g;
+  ctx.lineWidth = 3;
+  ctx.shadowColor = C.bright;
+  ctx.shadowBlur = 22;
   ctx.beginPath();
-  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 5, 0, Math.PI * 2);
   ctx.fill();
+  ctx.strokeStyle = "rgba(0,255,185,0.8)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+// a big outlined chapter name flashes through when the chapter changes
+function chapterFlash(text) {
+  const el = $("chapter-flash");
+  if (!el || !text || !hasGsap) return;
+  el.textContent = text;
+  gsap.killTweensOf(el);
+  gsap.timeline()
+    .fromTo(el, { opacity: 0, scale: 1.25, letterSpacing: "0.5em" }, { opacity: 0.5, scale: 1, letterSpacing: "0.08em", duration: 0.7, ease: "expo.out" })
+    .to(el, { opacity: 0, scale: 0.96, duration: 0.6, ease: "power2.in" }, 0.75);
 }
 
 // entry choreography of a slide
@@ -307,14 +424,17 @@ function go(index, allSteps = false) {
   if (previous) {
     const hook = hooks[previous.dataset.id];
     if (hook && hook.leave) hook.leave();
-    previous.classList.remove("on", "sweeping");
+    previous.classList.remove("on", "sweeping", "rev");
+    // only the slide we just left stays visible under the sweep
+    slides.forEach((s) => { if (s !== previous) s.classList.remove("leaving"); });
     previous.classList.add("leaving");
-    setTimeout(() => previous.classList.remove("leaving"), 950);
   }
   current = index;
   const slide = slides[index];
   if (sweepTween) sweepTween.kill();
   slides.forEach((s) => { if (s !== slide) s.classList.remove("sweeping"); });
+  // a slide that comes back quickly must not keep its exit tween
+  if (hasGsap) { gsap.killTweensOf(slide); gsap.set(slide, { clearProps: "transform,opacity" }); }
   slide.classList.add("on");
   const hook = hooks[slide.dataset.id];
   if (hook && hook.enter) hook.enter();
@@ -327,19 +447,41 @@ function go(index, allSteps = false) {
     slide.style.setProperty("--cx", cx);
     slide.style.setProperty("--cy", cy);
     slide.classList.add("sweeping");
-    const box = { p: 0 };
+    slide.classList.toggle("rev", !forward);
     slide.style.setProperty("--sweep", "0deg");
+    [sweepFx.cx, sweepFx.cy] = sweepOrigin(slide);
+    sweepFx.dir = forward ? 1 : -1;
+    sweepFx.lastP = 0;
+    sweepFx.rects = sweepTargets(slide);
+    sweepFx.rings.push({ x: sweepFx.cx, y: sweepFx.cy, t0: performance.now(), life: 500, r: 120 });
+    const duration = forward ? 1.05 : 0.8;
+    const box = { p: 0 };
     sweepTween = gsap.to(box, {
-      p: 1, duration: forward ? 0.9 : 0.7, ease: "power2.inOut",
+      p: 1, duration, ease: "power2.inOut",
       onUpdate: () => {
         slide.style.setProperty("--sweep", `${box.p * 360}deg`);
-        drawSweepBeam(slide, box.p);
+        sweepAdvance(box.p);
       },
       onComplete: () => {
-        slide.classList.remove("sweeping");
-        drawSweepBeam(slide, 1);
+        slide.classList.remove("sweeping", "rev");
+        previous.classList.remove("leaving");
+        sweepAdvance(1);
+        sweepFx.rings.push({ x: sweepFx.cx, y: sweepFx.cy, t0: performance.now(), life: 900, r: 1900 });
+        sweepKick();
       },
     });
+    // the old slide falls back, the new one settles in from slightly closer
+    const origin = `${cx} ${cy}`;
+    gsap.fromTo(previous, { scale: 1, opacity: 1 }, {
+      scale: 0.92, opacity: 0.15, duration, ease: "power2.in", transformOrigin: origin,
+      onComplete: () => gsap.set(previous, { clearProps: "transform,opacity" }),
+    });
+    gsap.fromTo(slide, { scale: 1.06 }, { scale: 1, duration: duration + 0.5, ease: "expo.out", transformOrigin: origin, clearProps: "transform" });
+    // the dot grid drifts a little per slide, which gives depth
+    gsap.to(".bg-dots", { backgroundPosition: `${-index * 46}px ${index * 12}px`, duration: 1.4, ease: "power3.inOut" });
+    if (slide.dataset.chapter && slide.dataset.chapter !== (previous.dataset.chapter || "")) chapterFlash(slide.dataset.chapter);
+  } else if (previous) {
+    previous.classList.remove("leaving");
   }
   introduce(slide);
 
@@ -1021,7 +1163,7 @@ function b64bytes(b64) {
     const beamDeg = ((sweep / (Math.PI * 2)) * 360) % 360;
     const screenA = -Math.PI / 2 - (beamDeg * Math.PI) / 180;
     const fan = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
-    fan.addColorStop(0, "rgba(0,255,185,0.22)");
+    fan.addColorStop(0, "rgba(0,255,185,0.15)");
     fan.addColorStop(1, "rgba(0,255,185,0.02)");
     ctx.fillStyle = fan;
     ctx.beginPath();

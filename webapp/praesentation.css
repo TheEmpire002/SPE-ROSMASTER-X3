@@ -141,9 +141,20 @@ strong { color: var(--white); font-weight: 600; }
 .slide.on { z-index: 2; }
 .slide.on.sweeping {
   --cx: 50%; --cy: 50%;
-  -webkit-mask: conic-gradient(from 0deg at var(--cx) var(--cy), #000 var(--sweep), transparent calc(var(--sweep) + 0.1deg));
-  mask: conic-gradient(from 0deg at var(--cx) var(--cy), #000 var(--sweep), transparent calc(var(--sweep) + 0.1deg));
+  /* soft leading edge, like the fading trail of a radar */
+  -webkit-mask: conic-gradient(from 0deg at var(--cx) var(--cy), #000 calc(var(--sweep) - 8deg), transparent var(--sweep));
+  mask: conic-gradient(from 0deg at var(--cx) var(--cy), #000 calc(var(--sweep) - 8deg), transparent var(--sweep));
   background: var(--deep);
+}
+.slide.on.sweeping.rev {
+  -webkit-mask: conic-gradient(from 0deg at var(--cx) var(--cy), transparent calc(360deg - var(--sweep)), #000 calc(368deg - var(--sweep)));
+  mask: conic-gradient(from 0deg at var(--cx) var(--cy), transparent calc(360deg - var(--sweep)), #000 calc(368deg - var(--sweep)));
+}
+.chapter-flash {
+  position: absolute; left: 0; right: 0; top: 50%; margin-top: -130px; transform-origin: 50% 50%;
+  text-align: center; font-size: 230px; font-weight: 800; line-height: 260px; white-space: nowrap;
+  color: transparent; -webkit-text-stroke: 2px var(--bright); opacity: 0; pointer-events: none; z-index: 14;
+  text-transform: uppercase; filter: drop-shadow(0 0 24px rgba(0, 255, 185, 0.5));
 }
 #sweep-line { position: absolute; inset: 0; width: 1920px; height: 1080px; pointer-events: none; z-index: 15; }
 
