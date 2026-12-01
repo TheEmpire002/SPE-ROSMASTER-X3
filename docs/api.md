@@ -1766,7 +1766,12 @@ a tap on the map (`POST /api/mapping/person`) start a check in the map
 frame: it drives there by map (arrives early when blocked within
 `HEALTH_BLOCKED_ENOUGH_M`), turns towards the point and only picks a person
 whose position (lidar distance in their direction + map pose) lies within
-`HEALTH_AREA_RADIUS_M` of it; someone elsewhere in the room is ignored. The
+`HEALTH_AREA_RADIUS_M` of it; someone elsewhere in the room is ignored.
+Someone lying on the floor is below the lidar plane: from outside the area
+it is enough that the line of sight passes through it, and from inside the
+area (a check „here“) they count for the person search as soon as the
+camera sees them (the approach watch keeps the lidar check, so it does not
+stop for someone lying elsewhere in the room). The
 page draws the area and the drive. To address the person it turns until
 their face (keypoints nose/eyes) is centred for up to `HEALTH_FACE_S`, the
 camera tilt follows the person under check (eye contact) and holds still
@@ -1831,7 +1836,10 @@ check started.
 - **Faster.** The healthbot's own drives (to the spot, viewpoints, home,
   helper search) use `HEALTH_DRIVE_SPEED` (0.35 m/s, still capped by
   `AUTONOMOUS_MAX_SPEED`); turning while searching uses `HEALTH_SEARCH_OMEGA`
-  0.5 rad/s.
+  0.5 rad/s. When someone is in the image who does not count yet and is not
+  clearly upright, it holds still for `HEALTH_SUSPECT_HOLD_S` and then turns
+  on at `HEALTH_SUSPECT_OMEGA_FACTOR` of that speed instead of sweeping past,
+  at most `HEALTH_SUSPECT_MAX_S` per search.
 - **Fetching help** (`HEALTH_FETCH_HELP`, on). After the alarm the state is
   `hilfe_suchen`: the robot looks for an upright person at least
   `HEALTH_HELPER_MIN_FROM_VICTIM_M` from the victim. It first turns on the
@@ -1940,8 +1948,13 @@ torso angle, the box shape and, for a body lying along the camera's line of
 sight, hips above the shoulders or a strongly shortened torso
 (`HEALTH_FORESHORTEN_RATIO`) count as lying. Over the observation all frames
 vote (`HEALTH_LYING_SHARE`); the `text` of the `liegend` sign then ends with
-„(in k von n Bildern liegend)“. The motion threshold scales with the size of
-the person in the image (`HEALTH_MOTIONLESS_REF_DIAG_PX`). The watch tolerates
+„(in k von n Bildern liegend)“. Motion is measured on the nose and the
+middles of the left/right keypoint pairs (the model often swaps left and
+right on someone lying), only on points with at least
+`HEALTH_MOTION_KP_MIN_CONF`, as the median distance from their median
+position (single outlier frames do not count), mean of the three most mobile
+points, against `HEALTH_MOTIONLESS_PX` (10 px). The threshold scales with the
+size of the person in the image (`HEALTH_MOTIONLESS_REF_DIAG_PX`). The watch tolerates
 the person being lost for up to `HEALTH_AUTO_GAP_S`.
 
 ### Condition detection (live view on `/healthbot`)

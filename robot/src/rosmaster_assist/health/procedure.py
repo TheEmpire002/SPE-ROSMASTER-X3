@@ -602,12 +602,15 @@ class Healthbot:
         x, y, deg = self._odometry.pose()
         return x, y, math.radians(deg)
 
-    def _in_area(self, person: dict) -> bool:
+    def _in_area(self, person: dict, inside_counts: bool = False) -> bool:
         """Is the person within HEALTH_AREA_RADIUS_M of the point on the map?
 
         Their position comes from the lidar distance in their direction.
         Without a map point, pose or lidar distance it cannot tell and lets
-        them count, as before.
+        them count, as before. ``inside_counts``: from inside the area someone
+        lying counts as soon as the camera sees them (person search); the
+        approach watch keeps the lidar check, so it does not stop for someone
+        lying elsewhere in the room.
         """
         if not self._by_map():
             return True
@@ -617,14 +620,18 @@ class Healthbot:
         tx, ty, r = self._target["x"], self._target["y"], config.HEALTH_AREA_RADIUS_M
         a = pose[2] + math.radians(person["winkel"])
         dx, dy = tx - pose[0], ty - pose[1]
-        if am.down(person) and math.hypot(dx, dy) > r:
+        if am.down(person):
             # someone on the floor lies below the lidar plane, the lidar
             # measures the table in front or the wall behind: from outside
-            # the area it is enough that the line of sight passes through it
-            # (inside the area every direction does, there the lidar decides)
-            along = dx * math.cos(a) + dy * math.sin(a)
-            across = abs(-dx * math.sin(a) + dy * math.cos(a))
-            return along > 0.0 and across <= r
+            # the area it is enough that the line of sight passes through it.
+            # from inside it counts as seen; the lidar distance put them
+            # outside and it turned in circles (robot test 01.12., check here)
+            if math.hypot(dx, dy) > r:
+                along = dx * math.cos(a) + dy * math.sin(a)
+                across = abs(-dx * math.sin(a) + dy * math.cos(a))
+                return along > 0.0 and across <= r
+            if inside_counts:
+                return True
         d = self._distance(person)
         if d is None:
             return True
@@ -777,11 +784,19 @@ class Healthbot:
         deadline = self._now() + (config.HEALTH_SEARCH_S if duration is None else duration)
         locked: dict | None = None
         missing = 0
+        hold_until = 0.0
+        suspect = False
+        slow_left = config.HEALTH_SUSPECT_MAX_S
+        last = self._now()
         while self._now() < deadline:
+            now = self._now()
+            dt, last = now - last, now
             people = self._pose.people() if self._pose is not None else []
             # with a map point only who is in that area: someone standing
             # elsewhere in the room is turned past
-            near = [q for q in people if self._in_area(q)]
+            near = [q for q in people if self._in_area(q, inside_counts=True)]
+            # worth a closer look: someone who is not clearly upright
+            suspects = [q for q in people if am.posture(q) not in am.UPRIGHT_POSTURES]
             if locked is not None:
                 again = am.track(near, locked) if near else None
                 missing = 0 if again is not None else missing + 1
@@ -797,6 +812,7 @@ class Healthbot:
                     p = am.pick_patient(near, None)
                 locked = p
             if p is not None:
+                suspect = False
                 self._person = p
                 if abs(p["winkel"]) <= config.HEALTH_CENTERED_DEG:
                     self._watchdog.stop()
@@ -806,7 +822,20 @@ class Healthbot:
                 self._drive(omega=omega)
             elif locked is not None:
                 self._watchdog.stop()  # lost for a moment: hold still and look again
+            elif suspects and slow_left > 0.0:
+                # someone in the image who does not count yet: hold still for
+                # a sharp look, then turn on slowly instead of sweeping past;
+                # limited per search, a flickering detection must not eat it all
+                slow_left -= dt
+                if not suspect:
+                    suspect = True
+                    hold_until = self._now() + config.HEALTH_SUSPECT_HOLD_S
+                if self._now() < hold_until:
+                    self._watchdog.stop()
+                else:
+                    self._drive(omega=config.HEALTH_SEARCH_OMEGA * config.HEALTH_SUSPECT_OMEGA_FACTOR)
             else:
+                suspect = False
                 self._drive(omega=config.HEALTH_SEARCH_OMEGA)
             await self._tick()
         self._watchdog.stop()
@@ -1698,7 +1727,8 @@ def _thresholds() -> dict:
     names = (
         "HEALTH_OBSERVE_S", "HEALTH_ANSWER_S", "HEALTH_LYING_DEG", "HEALTH_LYING_ASPECT",
         "HEALTH_LYING_SHARE", "HEALTH_FORESHORTEN_RATIO",
-        "HEALTH_MOTIONLESS_PX", "HEALTH_MOTIONLESS_REF_DIAG_PX",
+        "HEALTH_MOTIONLESS_PX", "HEALTH_MOTIONLESS_REF_DIAG_PX", "HEALTH_MOTION_KP_MIN_CONF",
+        "HEALTH_SUSPECT_HOLD_S", "HEALTH_SUSPECT_OMEGA_FACTOR", "HEALTH_SUSPECT_MAX_S",
         "HEALTH_FLOOR_MIN_WIDTH_M", "HEALTH_FLOOR_IMAGE_BOTTOM",
         "HEALTH_NUDGE_ACTIVE", "HEALTH_NUDGE_COUNT", "HEALTH_NUDGE_SPEED", "HEALTH_NUDGE_DEPTH_M",
         "HEALTH_NUDGE_MARGIN_M", "HEALTH_NUDGE_START_M", "HEALTH_NUDGE_CONTACT_S",

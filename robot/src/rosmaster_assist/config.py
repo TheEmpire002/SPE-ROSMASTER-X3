@@ -2205,8 +2205,13 @@ HEALTH_OBSERVE_S = 5.0
 # HEALTH_MOTIONLESS_REF_DIAG_PX; for smaller/larger people the threshold
 # scales along (factor 0.5..2), since jitter and movement shrink with the
 # distance. 0 for the reference switches the scaling off.
-HEALTH_MOTIONLESS_PX = 6.0
+HEALTH_MOTIONLESS_PX = 10.0
 HEALTH_MOTIONLESS_REF_DIAG_PX = 300.0
+# Keypoints for the motion measure need at least this confidence (higher than
+# POSE_KP_MIN_CONF): unsure points jump around and looked like movement.
+# Robot test 01.12.: a person lying still counted as moving (6 px threshold,
+# RMS over single points).
+HEALTH_MOTION_KP_MIN_CONF = 0.5
 # Sitting or standing still is not motionless: with the torso at least this
 # steep (degrees from horizontal) and the head above the shoulders the person
 # counts as upright, and a quiet upright person is no warning sign (someone
@@ -2235,6 +2240,16 @@ HEALTH_FLOOR_MIN_WIDTH_M = 0.35
 HEALTH_FLOOR_IMAGE_BOTTOM = 0.75
 # Searching: turn this fast (rad/s) until it sees a person ...
 HEALTH_SEARCH_OMEGA = 0.5
+# ... someone in the image who does not count yet (one frame says sitting,
+# or not sure where they are): first hold still this long (s), since the pose
+# model sees better without motion blur, then turn on at this share of the
+# speed. Robot test 01.12.: it swept past the person at full speed and kept
+# turning in circles.
+HEALTH_SUSPECT_HOLD_S = 1.0
+HEALTH_SUSPECT_OMEGA_FACTOR = 0.35
+# at most this long (s) per search slow or holding, so a flickering detection
+# or someone who never counts does not eat the whole search time
+HEALTH_SUSPECT_MAX_S = 6.0
 # ... at most this long (s), about one turn.
 HEALTH_SEARCH_S = 18.0
 # A person counts as centred when less than this many degrees off.

@@ -356,24 +356,49 @@ def motionless_limit_px(history: list[dict]) -> float:
     return config.HEALTH_MOTIONLESS_PX * factor
 
 
+# left/right keypoint pairs (eyes, ears, shoulders, elbows, wrists, hips,
+# knees, ankles); the nose stands alone
+_PAIRS = ((1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16))
+
+
+def _motion_point(person: dict, part) -> tuple[float, float] | None:
+    """Nose, or the middle of a left/right pair in pixels. The model often
+    swaps left and right on someone lying; the middle of a pair does not
+    move when it does."""
+    kp = person.get("kp") or []
+
+    def at(i):
+        if i >= len(kp) or kp[i][2] < config.HEALTH_MOTION_KP_MIN_CONF:
+            return None
+        return kp[i][0] * config.CAMERA_WIDTH, kp[i][1] * config.CAMERA_HEIGHT
+
+    if isinstance(part, int):
+        return at(part)
+    a, b = at(part[0]), at(part[1])
+    if a is None or b is None:
+        return None
+    return (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+
+
 def movement_px(history: list[dict]) -> float | None:
     """How much the person in ``history`` (person dicts) has moved.
 
-    Per keypoint the mean deviation (RMS, pixels) from its mean position;
-    the result is the mean of the three most mobile ones. So a single hand
-    that moves already counts -- the rest of the body may lie still.
+    Per body point (nose, middles of the left/right pairs) the median
+    distance (pixels) from its median position, so single outlier frames do
+    not count; the result is the mean of the three most mobile points. A
+    moving arm still counts, the jitter of a person lying still does not.
     """
     if len(history) < 3:
         return None
     values = []
-    for index in range(17):
-        points = [p for p in (_kp_px(h, index) for h in history) if p is not None]
+    for part in (0, *_PAIRS):
+        points = [p for p in (_motion_point(h, part) for h in history) if p is not None]
         # only points visible in most frames: a point that appears and
         # vanishes would jump between estimates
         if len(points) < max(3, len(history) // 2):
             continue
         a = np.asarray(points)
-        values.append(float(np.sqrt(((a - a.mean(axis=0)) ** 2).sum(axis=1).mean())))
+        values.append(float(np.median(np.hypot(*(a - np.median(a, axis=0)).T))))
     if not values:
         return None
     values.sort(reverse=True)

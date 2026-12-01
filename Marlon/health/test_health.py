@@ -608,6 +608,22 @@ def test_posture() -> None:
     s = am.motionless(lying)
     check("lying still stays motionless", s["zustand"] == am.FLAGGED and s["haltung"] == "liegt", str(s))
 
+    # robot test 01.12.: lying still, but the model swaps left and right every
+    # other frame and a wrist point jumps in one frame; that is no movement
+    def swapped(p):
+        kp = [list(k) for k in p["kp"]]
+        for a, b in ((1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16)):
+            kp[a], kp[b] = kp[b], kp[a]
+        return dict(p, kp=kp)
+    shaky = [swapped(p) if i % 2 else p for i, p in enumerate(lying)]
+    glitch = [list(k) for k in shaky[3]["kp"]]
+    glitch[pose_module.KP_HAND_R] = [glitch[pose_module.KP_HAND_R][0] + 0.08, glitch[pose_module.KP_HAND_R][1], 0.8]
+    shaky[3] = dict(shaky[3], kp=glitch)
+    s = am.motionless(shaky)
+    check("left/right swaps and a one-frame glitch are no movement", s["zustand"] == am.FLAGGED, str(s))
+    moving = [pose_module._sim_lying(0.5, 1.0, True, i * 0.25, 60) for i in range(12)]
+    check("a lifted arm still counts as movement", am.motionless(moving)["zustand"] == am.OK, str(am.motionless(moving)))
+
     # the verdict never calls an emergency for someone sitting quietly
     checks = am.empty()
     checks["liegend"] = am.lying_over(still)
