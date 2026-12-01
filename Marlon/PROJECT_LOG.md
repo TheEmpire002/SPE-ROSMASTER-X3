@@ -1430,3 +1430,10 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Why:** Fourth robot test: the reported spot lay just behind the person; the robot tried to drive there and ran into them. During the nudge it pressed against a leg and did not stop, because the wheels spun on and odometry counted 4 m („nach 4.0 m noch nicht bei der Person“). Pressed against the leg it had no room to turn, looked around twice, said „Ich finde niemanden“ after 18 s and gave up although the search time was 180 s.
 - **Result:** New tests: wheels spinning against a person neither lidar nor drive guard see (stops, nudges end with contact, backs off), drive to the spot ending for a person in sight and short of the spot when nobody is in sight, a second search round. All healthbot tests and the map test pass.
 - **Open:** Try it on the robot (needs `git pull` and a server restart). The slip threshold (30 % of the wheel way within 1 s) is a guess; check it on carpet.
+
+### 01.12.2026 – Healthbot: look for a helper away from the person (Marlon, with Claude)
+
+- **What:** The helper search no longer starts next to the person on the floor. With a map, search points must be at least 5 m from the person (2.5 m if the map has none that far); without a map it drives straight back to where the check started and looks around there. Branch `zustandserkennung` first brought up to date with `main` (fast-forward, main already contained it).
+- **Why:** After finding the person the robot first looked around close by. That makes little sense: if someone else were in the same room, they would have noticed the person lying there. Help is more likely further away.
+- **Result:** New test: without a map the first look-around happens at the start point, not at the person; with a map no search point is closer than 5 m to the person. All healthbot tests and the map test pass.
+- **Open:** Try it on the robot. With a small map the fallback of 2.5 m may still keep it in the same room.

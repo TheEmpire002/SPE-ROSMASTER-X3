@@ -2302,8 +2302,11 @@ HEALTH_HELPER_SIGHT_M = 1.0
 # a helper must look upright (sitting, standing) in this many frames in a row
 HEALTH_HELPER_CONFIRM_FRAMES = 3
 # search points at least this far (m) from the person on the floor: it first
-# drives away from them
-HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M = 2.5
+# drives away from them, out of the room. anyone in the same room would have
+# noticed the person already, so looking around there wastes time. a map
+# without points that far (a single room) falls back to the second distance
+HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M = 5.0
+HEALTH_HELPER_POINT_FALLBACK_M = 2.5
 # driving up to a helper: at most this long (s); the drive guard holding for
 # HEALTH_HELPER_HOLD_S counts as there
 HEALTH_HELPER_APPROACH_S = 30.0
