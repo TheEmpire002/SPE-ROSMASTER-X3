@@ -302,7 +302,7 @@
 
     <!-- 10: healthbot -->
     <section class="slide" data-id="healthbot" data-transition="pulse" data-chapter="Helfen" data-sweep="70% 50%">
-      <div class="split">
+      <div class="split wide-visual">
         <div class="copy">
           <div class="kicker">10 · Healthbot</div>
           <h2 class="split-words">Hilft, wenn jemand Hilfe braucht</h2>
@@ -316,16 +316,21 @@
           <div class="status-line" id="hb-status">Bereit</div>
         </div>
         <div class="visual hb-visual">
-          <ol class="timeline" id="hb-steps">
+          <div class="frame hb-cam">
+            <img id="hb-img" alt="Kamera des Healthbots"><canvas id="hb-cv"></canvas><div class="scanline"></div>
+            <div class="frame-empty" id="hb-empty" hidden>Kein Kamerabild</div>
+            <div class="cv-tag" id="hb-cv-tag">Pose-KI</div>
+            <div class="verdict" id="hb-verdict" hidden></div>
+          </div>
+          <ol class="stepper" id="hb-steps">
             <li data-state="anfahrt"><b>Anfahrt</b><span>fährt zur Person</span></li>
             <li data-state="gesamtbild"><b>Hinschauen</b><span>liegt sie? bewegt sie sich?</span></li>
             <li data-state="ansprechen"><b>Ansprechen</b><span>„Hallo, hören Sie mich?“</span></li>
             <li data-state="anstupsen"><b>Anstupsen</b><span>sanft, mit den Rädern</span></li>
             <li data-state="nachfrage"><b>Nachfragen</b><span>wartet auf eine Antwort</span></li>
-            <li data-state="hilfe"><b>Hilfe holen</b><span>Alarm, Telegram, Helfer suchen</span></li>
+            <li data-state="hilfe"><b>Hilfe holen</b><span>Alarm, Telegram, Helfer</span></li>
           </ol>
           <div class="checks" id="hb-checks"></div>
-          <div class="verdict" id="hb-verdict" hidden></div>
         </div>
       </div>
       <div class="alarm" id="hb-alarm" hidden><div>NOTFALL</div><small id="hb-alarm-text">Eine Person reagiert nicht.</small></div>
@@ -384,6 +389,11 @@
   <div class="progress"><i id="progress"></i></div>
   <canvas id="sweep-line" width="1920" height="1080"></canvas>
   <div id="toasts" class="toasts"></div>
+  <div id="op" class="op" hidden>
+    <div class="op-head"><i></i><b>Regie</b><span id="op-slide"></span></div>
+    <div class="op-keys" id="op-keys"></div>
+    <form class="op-form" id="op-form" hidden><label id="op-label">Robi sagt</label><input id="op-text" autocomplete="off" spellcheck="false"></form>
+  </div>
   <button id="estop" class="estop" title="Sofort anhalten (Esc)">STOPP</button>
 </div>
 

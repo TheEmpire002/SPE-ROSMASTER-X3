@@ -2100,6 +2100,33 @@ office point cloud from the deck (title slide, 3D slide). The page is a
   click sends `goto`.
 - **3D slide:** switch between the recorded office („Aufnahme Büro“) and
   the live blocks from the robot.
+- **Healthbot slide:** the six steps, the four checks and the camera of the
+  pose detection with its overlay (boxes, skeleton, „liegt“ in red, the
+  judged person as „Healthbot prüft“). While the slide is shown it polls
+  `/healthbot/status` and `/zustand/status`; the latter keeps the pose
+  detection on, as on the `/healthbot` page.
+- **Operator mode („Regie“), the fallback when a live demo fails:** a tap on
+  `^` (the key left of 1) arms it. Armed, only a small dot and the result of
+  the last key show at the bottom left; the key list appears while `^` is
+  held. Another tap disarms it. The keys send normal commands (so the
+  watchdog applies) or override only what the slide shows:
+
+  | Key (armed)  | Where       | Action |
+  | ------------ | ----------- | ------ |
+  | `O`          | everywhere  | `map_pose` at the remembered spot („I am standing here“) |
+  | Shift+`O`    | everywhere  | remember the current pose as that spot (browser storage; do it before the talk) |
+  | `T`          | everywhere  | type a sentence, Enter sends `say` |
+  | `B`          | everywhere  | type a command, Enter sends `speech` (as if heard; during a check it is the person's answer) |
+  | `M` · `H` · `X` | everywhere | `say_stop` · `home` · quiet cancel (`stop`, `health_stop`, `goto_cancel`, `say_stop`) |
+  | `G` · `J` · `L` | healthbot | `health_check` · answer „ja“ (`speech`) · simulated person (mock) |
+  | `1`–`6` · `.` `,` | healthbot | show this step / next / previous (display only) |
+  | `7` · `8` · `0` | healthbot | show the emergency alarm · show „ansprechbar“ · back to the live display |
+  | `R`          | healthbot   | `say` the sentence of the shown step |
+  | `1` `2` `3` `4` `0` | interaction | `interaction_start`, `follow`, `follow_pause`, `follow_resume`, `interaction_stop` |
+  | `+` · `-`    | interaction | `camera_tilt` ±5° |
+  | Shift+`1`–`4` · Shift+`0` | interaction | show a gesture as recognised · back to live (display only) |
+
+  W/A/S/D/Q/E, the slide keys and Esc keep working while armed.
 
 | Key                              | Action                                         |
 | -------------------------------- | ---------------------------------------------- |

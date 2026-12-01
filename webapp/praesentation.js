@@ -986,6 +986,7 @@ function go(index, allSteps = false) {
     previous.classList.remove("leaving");
   }
   introduce(slide, delay, scanned);
+  director.slideChanged();
 
   [...$("dots").children].forEach((d, i) => {
     d.classList.toggle("on", i === index);
@@ -1104,6 +1105,184 @@ function driveHud() {
 window.addEventListener("blur", driveRelease);
 document.addEventListener("visibilitychange", () => { if (document.hidden) driveRelease(); });
 
+// --- operator mode: quiet keyboard overrides when a live demo fails -----------------
+// a tap on ^ (the key left of 1) arms it; armed, only a dot and the last result show,
+// the key list appears while ^ is held. one table per slide feeds both the key list
+// and the dispatch, so the list never lies
+const director = (() => {
+  const SPOT_KEY = "presenter-spot";
+  const HOLD_MS = 350;
+  const TILT_STEP_DEG = 5;
+  let armed = false, prompt = null, pressed = 0, peekTimer = 0;
+
+  function note(text) {
+    // the operator reads the outcome in the panel, the audience sees no toast
+    $("op-slide").textContent = text;
+    clearTimeout(note.timer);
+    note.timer = setTimeout(() => { $("op-slide").textContent = ""; }, 3500);
+  }
+
+  function peek(on, ms = 0) {
+    clearTimeout(peekTimer);
+    $("op").classList.toggle("open", on);
+    if (on && ms) peekTimer = setTimeout(() => $("op").classList.remove("open"), ms);
+  }
+
+  function savedSpot() {
+    try { return JSON.parse(localStorage.getItem(SPOT_KEY)); } catch { return null; }
+  }
+
+  function saveSpot() {
+    const k = live.state && live.state.karte;
+    if (!k || !k.pose) return "Keine Position bekannt, erst orten";
+    const spot = { x: Math.round(k.pose.x * 100) / 100, y: Math.round(k.pose.y * 100) / 100, winkel: Math.round(k.pose.winkel || 0) };
+    try { localStorage.setItem(SPOT_KEY, JSON.stringify(spot)); } catch { return "Speichern nicht möglich"; }
+    return `Standort gemerkt: ${fmt(spot.x, 2)} / ${fmt(spot.y, 2)} m, ${spot.winkel}°`;
+  }
+
+  function useSpot() {
+    const spot = savedSpot();
+    if (!spot) return "Kein Standort gemerkt (Shift+O)";
+    return send({ type: "map_pose", ...spot }, true) ? "Robi sucht sich am gemerkten Standort" : "Nicht verbunden";
+  }
+
+  function ask(kind) {
+    prompt = kind;
+    $("op-label").textContent = kind === "say" ? "Robi sagt (Enter)" : "Befehl wie gesprochen (Enter)";
+    $("op-form").hidden = false;
+    $("op-text").value = kind === "speech" ? "robi " : "";
+    $("op-text").focus();
+  }
+
+  function closeAsk() {
+    prompt = null;
+    $("op-form").hidden = true;
+    $("op-text").blur();
+  }
+
+  const quiet = (m) => send(m, true);
+  const hb = (a) => () => hooks.healthbot.control(a);
+  const ia = (m) => () => hooks.interaktion.control(m);
+
+  // [label, code, shift, text, run]; run returns what the panel shows afterwards
+  const GLOBAL = [
+    ["O", "KeyO", false, "Standort setzen (gemerkt)", useSpot],
+    ["⇧O", "KeyO", true, "aktuellen Standort merken", saveSpot],
+    ["T", "KeyT", false, "Robi etwas sagen lassen", () => { ask("say"); }],
+    ["B", "KeyB", false, "Befehl wie gesprochen", () => { ask("speech"); }],
+    ["M", "KeyM", false, "Robi verstummt", () => quiet({ type: "say_stop" }) && "Ruhe"],
+    ["H", "KeyH", false, "zurück zum Start fahren", () => quiet({ type: "home" }) && "Fährt zum Start"],
+    ["X", "KeyX", false, "alles leise abbrechen", () => {
+      driveRelease();
+      ["stop", "health_stop", "goto_cancel", "say_stop"].forEach((type) => quiet({ type }));
+      return "Alles abgebrochen";
+    }],
+  ];
+  const PER_SLIDE = {
+    healthbot: [
+      ["G", "KeyG", false, "Check hier starten", () => quiet({ type: "health_check" }) && "Check gestartet"],
+      ["J", "KeyJ", false, "Person antwortet „Ja“", () => quiet({ type: "speech", text: "ja" }) && "Antwort „ja“ gesendet"],
+      ["L", "KeyL", false, "Person simulieren (Mock)", () => { hooks.healthbot.simulate(); return "Simulation"; }],
+      ["1–6", null, false, "Schritt anzeigen", null],
+      [". ,", null, false, "Schritt vor / zurück", null],
+      ["R", "KeyR", false, "Satz des Schritts sprechen", hb("say")],
+      ["7", "Digit7", false, "NOTFALL-Alarm an/aus", hb("alarm")],
+      ["8", "Digit8", false, "Ergebnis „ansprechbar“", hb("ok")],
+      ["0", "Digit0", false, "zurück zur Live-Anzeige", hb("live")],
+      ...[0, 1, 2, 3, 4, 5].map((i) => [null, `Digit${i + 1}`, false, null, hb(i)]),
+      [null, "Period", false, null, hb("next")],
+      [null, "Comma", false, null, hb("prev")],
+    ],
+    interaktion: [
+      ["1", "Digit1", false, "Interaktion an", () => quiet({ type: "interaction_start" }) && "Interaktion an"],
+      ["2", "Digit2", false, "Folge mir", () => quiet({ type: "follow" }) && "Folgt"],
+      ["3 4", null, false, "Folgen pausieren / weiter", null],
+      [null, "Digit3", false, null, () => quiet({ type: "follow_pause" }) && "Pause"],
+      [null, "Digit4", false, null, () => quiet({ type: "follow_resume" }) && "Weiter"],
+      ["0", "Digit0", false, "Interaktion aus", () => quiet({ type: "interaction_stop" }) && "Interaktion aus"],
+      ["+ −", null, false, "Kamera neigen", null],
+      [null, "+", false, null, () => quiet({ type: "camera_tilt", schritt: TILT_STEP_DEG }) && "Kamera hoch"],
+      [null, "-", false, null, () => quiet({ type: "camera_tilt", schritt: -TILT_STEP_DEG }) && "Kamera runter"],
+      ["⇧1–4", null, true, "Geste anzeigen", null],
+      ...["folgen", "bereit", "herkommen", "weggehen"].map((m, i) => [null, `Digit${i + 1}`, true, null, ia(m)]),
+      ["⇧0", "Digit0", true, "Live-Anzeige", ia("live")],
+    ],
+  };
+
+  function slideId() {
+    return slides[current] ? slides[current].dataset.id : "";
+  }
+
+  function entries() {
+    return [...(PER_SLIDE[slideId()] || []), ...GLOBAL];
+  }
+
+  function renderKeys() {
+    if (!armed) return;
+    const own = PER_SLIDE[slideId()] || [];
+    const row = ([label, , , text], sep) => `<div${sep ? ' class="sep"' : ""}><kbd>${label}</kbd><span>${text}</span></div>`;
+    const ownRows = own.filter((e) => e[0]).map((e) => row(e));
+    const globalRows = GLOBAL.map((e, i) => row(e, i === 0 && ownRows.length));
+    $("op-keys").innerHTML = ownRows.join("") + globalRows.join("") + '<div class="sep"><kbd>^</kbd><span>tippen: Regie aus · halten: Liste</span></div>';
+  }
+
+  function show() {
+    $("op").hidden = !armed;
+    if (!armed) { closeAsk(); peek(false); }
+    renderKeys();
+  }
+
+  // returns true when the key was the operator's
+  function key(e) {
+    if (e.code === "Backquote") {
+      e.preventDefault();
+      if (e.repeat) return true;
+      pressed = performance.now();
+      if (!armed) {
+        armed = true;
+        pressed = 0;  // arming tap, so its keyup must not disarm again
+        show();
+        peek(true, 4000);
+      } else {
+        peek(true);
+      }
+      return true;
+    }
+    if (!armed || e.ctrlKey || e.altKey || e.metaKey) return false;
+    const hit = entries().find(([, code, shift, , run]) => run && (code === e.code || code === e.key) && (code === e.key || shift === e.shiftKey));
+    if (!hit) return false;
+    e.preventDefault();
+    if (e.repeat) return true;
+    const result = hit[4]();
+    if (typeof result === "string") note(result);
+    return true;
+  }
+
+  $("op-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("op-text").value.trim();
+    const kind = prompt;
+    closeAsk();
+    if (!text || (kind === "speech" && text.toLowerCase() === "robi")) return;
+    if (kind === "say") note(quiet({ type: "say", text, vorrang: true }) ? `Robi sagt: ${text}` : "Nicht verbunden");
+    else note(quiet({ type: "speech", text }) ? `Gehört: ${text}` : "Nicht verbunden");
+  });
+  $("op-text").addEventListener("keydown", (e) => {
+    // ^ closes the field again; esc keeps its job as the emergency stop
+    if (e.code === "Backquote") { e.preventDefault(); e.stopPropagation(); closeAsk(); }
+  });
+  $("op-text").addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== $("op-text")) closeAsk(); }, 0));
+
+  function keyUp(e) {
+    if (e.code !== "Backquote" || !armed || !pressed) return;
+    const short = performance.now() - pressed < HOLD_MS;
+    pressed = 0;
+    if (short) { armed = false; show(); } else peek(false);
+  }
+
+  return { key, keyUp, slideChanged: renderKeys };
+})();
+
 // --- keyboard ------------------------------------------------------------------------
 function emergencyStop() {
   const button = $("estop");
@@ -1123,7 +1302,9 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   const typing = e.target.closest && e.target.closest("input, textarea");
-  if (typing || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (typing) return;
+  if (director.key(e)) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
   if (DRIVE_KEYS.includes(e.code)) {
     e.preventDefault();
     drive.fast = e.shiftKey;
@@ -1154,6 +1335,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.addEventListener("keyup", (e) => {
+  director.keyUp(e);
   if (DRIVE_KEYS.includes(e.code)) {
     drive.keys.delete(e.code);
     driveUpdate();
@@ -2438,9 +2620,10 @@ function b64bytes(b64) {
   }
 
   let lastMode = null;
+  let shownMode;  // set by the operator, undefined = live
   function updateState() {
     const ia = (live.state && live.state.interaktion) || {};
-    const mode = ia.aktiv ? ia.modus : null;
+    const mode = shownMode !== undefined ? shownMode : ia.aktiv ? ia.modus : null;
     document.querySelectorAll("#gestures .gesture").forEach((g) => g.classList.toggle("on", g.dataset.mode === mode));
     if (mode !== lastMode && hasGsap) {
       const on = document.querySelector(`#gestures .gesture[data-mode="${mode}"]`);
@@ -2448,7 +2631,8 @@ function b64bytes(b64) {
     }
     lastMode = mode;
     const names = { bereit: "wartet auf ein Handzeichen", folgen: "folgt", herkommen: "kommt her", weggehen: "weicht zurück", sucht: "sucht die Person" };
-    $("ia-status").textContent = !ia.aktiv ? "Interaktion aus" : ia.text || `Interaktion an · ${names[mode] || mode || "startet"}`;
+    $("ia-status").textContent = shownMode !== undefined ? `Interaktion an · ${names[mode]}`
+      : !ia.aktiv ? "Interaktion aus" : ia.text || `Interaktion an · ${names[mode] || mode || "startet"}`;
   }
 
   hooks.interaktion = {
@@ -2464,6 +2648,11 @@ function b64bytes(b64) {
     },
     frame: draw,
     state: updateState,
+    control(mode) {
+      shownMode = mode === "live" ? undefined : mode;
+      updateState();
+      return shownMode ? `Anzeige: ${shownMode}` : "Gesten: Live-Anzeige";
+    },
   };
 })();
 
@@ -2530,60 +2719,243 @@ function b64bytes(b64) {
   });
 })();
 
-// --- 10: healthbot ------------------------------------------------------------------
+// --- 10: healthbot: steps, checks and the camera with the pose overlay ------------
 (() => {
   const order = ["anfahrt", "gesamtbild", "ansprechen", "anstupsen", "nachfrage", "hilfe"];
   const alias = { hilfe_suchen: "hilfe", hinfuehren: "hilfe" };
+  // what robi says in a step, for the operator to replay by key
+  const LINES = [
+    "Ich fahre jetzt zu der Person.",
+    "Ich schaue mir die Person genau an.",
+    "Hallo, hören Sie mich? Ist alles in Ordnung?",
+    "Ich stupse Sie jetzt ganz sanft an.",
+    "Können Sie mir antworten? Sagen Sie einfach ja.",
+    "Ich hole jetzt Hilfe. Bitte bleiben Sie ruhig liegen.",
+  ];
+  // the checks as the operator display shows them, step index from which each is red
+  const PUPPET_CHECKS = [
+    { titel: "Liegende Haltung", text: "liegt am Boden", ab: 2 },
+    { titel: "Regungslosigkeit", text: "bewegt sich kaum", ab: 2 },
+    { titel: "Keine Antwort", text: "keine Reaktion auf Ansprache", ab: 5 },
+    { titel: "Lage am Boden", text: "liegt seit über einer Minute", ab: 5 },
+  ];
+  const img = $("hb-img");
+  const surface = canvas2d($("hb-cv"));
   let lastIdx = -1, alarmShown = false;
-  const status = poller(async () => {
-    const s = await api("/healthbot/status");
-    const checks = s.checks || [];
+  let status = null;     // last /healthbot/status
+  let cv = null;         // last /zustand/status (people and keypoints)
+  let shownCamera;
+  let puppet = null;     // operator display: { idx, alarm, verdict } overrides the live state
+
+  img.addEventListener("error", () => { if (img.getAttribute("src")) $("hb-empty").hidden = false; });
+  img.addEventListener("load", () => { $("hb-empty").hidden = true; });
+
+  function showChecks(checks) {
     $("hb-checks").innerHTML = checks.map((c) => {
       const cls = c.zustand === "ok" ? "gut" : c.zustand === "auffaellig" ? "schlecht" : "";
       return `<div class="check"><span class="light ${cls}"></span><div><b>${escapeHtml(c.titel || c.name)}</b><span>${escapeHtml(c.text || "noch nicht geprüft")}</span></div></div>`;
     }).join("");
-    const v = s.urteil;
+  }
+
+  function showVerdict(v) {
     const verdict = $("hb-verdict");
     verdict.hidden = !v;
-    if (v) {
-      verdict.textContent = v.text || v.stufe;
-      verdict.style.borderColor = v.stufe === "notfall" ? "var(--red)" : v.stufe === "unbekannt" ? "var(--line)" : "var(--bright)";
-    }
-    if (s.alarm && v) $("hb-alarm-text").textContent = v.text;
-  }, 1000);
+    if (!v) return;
+    verdict.textContent = v.text || v.stufe;
+    verdict.style.borderColor = v.stufe === "notfall" ? "var(--red)" : v.stufe === "unbekannt" ? "var(--line)" : "var(--bright)";
+  }
 
-  function updateState() {
-    const hb = (live.state && live.state.healthbot) || {};
-    const z = alias[hb.zustand] || hb.zustand;
-    const idx = order.indexOf(z);
-    const finished = ["ansprechbar", "unauffaellig"].includes(hb.zustand);
+  // the keypoints belong to the pose camera; over another camera they would sit beside the person
+  function showCamera() {
+    const fromCv = cv && cv.erkennung && cv.erkennung.pose && cv.erkennung.pose.kamera;
+    const name = (status && status.kamera) || fromCv || null;
+    if (name === shownCamera && img.getAttribute("src")) return;
+    shownCamera = name;
+    img.src = name ? `/camera/${encodeURIComponent(name)}/stream?t=${Date.now()}` : `/camera/stream?t=${Date.now()}`;
+  }
+
+  const statusPoll = poller(async () => {
+    status = await api("/healthbot/status");
+    showCamera();
+    if (puppet) return;
+    showChecks(status.checks || []);
+    showVerdict(status.urteil);
+    if (status.alarm && status.urteil) $("hb-alarm-text").textContent = status.urteil.text;
+  }, 700);
+  // asking keeps the pose detection on while the slide is shown
+  const cvPoll = poller(async () => {
+    cv = await api("/zustand/status");
+    showCamera();
+  }, 400);
+
+  function personLabel(p) {
+    const lying = p.liegend && p.liegend.zustand === "auffaellig";
+    const score = p.score != null ? ` ${fmt(p.score, 2)}` : "";
+    return `${p.pruefung ? "Healthbot prüft" : "Person"}${score}${lying ? " · liegt" : ""}`;
+  }
+
+  function drawPerson(ctx, p, lines, P, minConf) {
+    const lying = p.liegend && p.liegend.zustand === "auffaellig";
+    const color = lying ? C.red : p.pruefung || p.verfolgt ? C.bright : C.cyan;
+    if (p.box) {
+      const [x1, y1] = P([p.box[0], p.box[1]]), [x2, y2] = P([p.box[2], p.box[3]]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = p.pruefung || p.verfolgt ? 3 : 2;
+      ctx.setLineDash(p.pruefung || p.verfolgt ? [] : [8, 6]);
+      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      ctx.setLineDash([]);
+      const text = personLabel(p);
+      ctx.font = "600 15px ui-monospace, Consolas, monospace";
+      const tw = ctx.measureText(text).width + 12;
+      ctx.fillStyle = color;
+      ctx.fillRect(x1, Math.max(0, y1 - 22), tw, 22);
+      ctx.fillStyle = "#00001e";
+      ctx.fillText(text, x1 + 6, Math.max(16, y1 - 6));
+    }
+    const kp = p.kp || [];
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 10;
+    for (const [a, b] of lines) {
+      const pa = kp[a], pb = kp[b];
+      if (!pa || !pb || pa[2] < minConf || pb[2] < minConf) continue;
+      const [ax, ay] = P(pa), [bx, by] = P(pb);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#fff";
+    for (const k of kp) {
+      if (k[2] < minConf) continue;
+      const [x, y] = P(k);
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  function draw() {
+    const { ctx, w, h } = surface();
+    ctx.clearRect(0, 0, w, h);
+    const tag = $("hb-cv-tag");
+    const people = (cv && cv.personen) || [];
+    const checking = status && status.aktiv && status.person;
+    const lyingNow = people.some((p) => p.liegend && p.liegend.zustand === "auffaellig");
+    const count = people.length + (checking && !people.length ? 1 : 0);
+    tag.textContent = !cv ? "Pose-KI · startet" : count ? `Pose-KI · ${count} ${count === 1 ? "Person" : "Personen"}${lyingNow ? " · liegt" : ""}` : "Pose-KI · keine Person im Bild";
+    tag.classList.toggle("alert", !!lyingNow);
+    if (!img.naturalWidth || !cv) return;
+    // the image is letterboxed (object-fit: contain)
+    const s = Math.min(w / img.naturalWidth, h / img.naturalHeight);
+    const iw = img.naturalWidth * s, ih = img.naturalHeight * s;
+    const ox = (w - iw) / 2, oy = (h - ih) / 2;
+    const P = (p) => [ox + p[0] * iw, oy + p[1] * ih];
+    const lines = (cv && cv.skelett) || [];
+    const minConf = (cv.zustand && cv.zustand.schwellen && cv.zustand.schwellen.POSE_KP_MIN_CONF) || 0.4;
+    // during a check the tracked person is the judged one; it keeps its own liegend and score, drawn on top
+    const sorted = [...people].sort((a, b) => Number(a.verfolgt) - Number(b.verfolgt));
+    for (const p of sorted) drawPerson(ctx, checking && p.verfolgt ? { ...p, pruefung: true } : p, lines, P, minConf);
+    // status.person carries only box and keypoints, so it is drawn only when the camera list has nobody
+    if (checking && !people.length) drawPerson(ctx, { ...status.person, pruefung: true }, lines, P, minConf);
+  }
+
+  function showSteps(idx, finished) {
     const items = document.querySelectorAll("#hb-steps li");
     items.forEach((li, i) => {
       li.classList.toggle("now", i === idx);
       li.classList.toggle("done", (idx >= 0 && i < idx) || (finished && i < 5));
     });
-    if (idx !== lastIdx && idx >= 0 && hasGsap) gsap.fromTo(items[idx], { x: -16 }, { x: 0, duration: 0.6, ease: "back.out(2)" });
+    if (idx !== lastIdx && idx >= 0 && hasGsap) gsap.fromTo(items[idx], { y: -10 }, { y: 0, duration: 0.6, ease: "back.out(2)" });
     lastIdx = idx;
-    $("hb-status").textContent = hb.aktiv ? `Läuft · ${hb.schritt || hb.zustand}` : hb.schritt || (hb.zustand && hb.zustand !== "bereit" ? hb.zustand : "Bereit");
-    const alarm = !!hb.alarm;
+  }
+
+  function showAlarm(alarm, text) {
     $("hb-alarm").hidden = !alarm;
+    if (text) $("hb-alarm-text").textContent = text;
     if (alarm && !alarmShown && hasGsap) gsap.fromTo("#hb-alarm div", { scale: 2.2, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.7, ease: "expo.out" });
     alarmShown = alarm;
   }
 
+  function showPuppet() {
+    const { idx, alarm, verdict } = puppet;
+    showSteps(idx, verdict === "ok");
+    showChecks(PUPPET_CHECKS.map((c) => ({
+      titel: c.titel,
+      zustand: verdict === "ok" ? "ok" : idx >= c.ab ? "auffaellig" : "unbekannt",
+      text: verdict === "ok" ? "unauffällig" : idx >= c.ab ? c.text : "noch nicht geprüft",
+    })));
+    showVerdict(verdict === "ok" ? { stufe: "ok", text: "Person ist ansprechbar, alles in Ordnung" }
+      : alarm ? { stufe: "notfall", text: "Keine Reaktion: Notfall, Hilfe wird geholt" } : null);
+    showAlarm(alarm, "Eine Person reagiert nicht. Hilfe ist unterwegs.");
+    $("hb-status").textContent = verdict === "ok" ? "Fertig · Person ansprechbar" : idx >= 0 ? `Läuft · ${LINES[idx].replace(/^Ich /, "").replace(/\.$/, "")}` : "Bereit";
+  }
+
+  function updateState() {
+    if (puppet) return;
+    const hb = (live.state && live.state.healthbot) || {};
+    const idx = order.indexOf(alias[hb.zustand] || hb.zustand);
+    showSteps(idx, ["ansprechbar", "unauffaellig"].includes(hb.zustand));
+    $("hb-status").textContent = hb.aktiv ? `Läuft · ${hb.schritt || hb.zustand}` : hb.schritt || (hb.zustand && hb.zustand !== "bereit" ? hb.zustand : "Bereit");
+    showAlarm(!!hb.alarm);
+  }
+
+  // operator control: the display follows the keys instead of the robot
+  function control(action) {
+    if (action === "say") {
+      if (!puppet || puppet.idx < 0) return "Erst einen Schritt wählen";
+      send({ type: "say", text: LINES[puppet.idx], vorrang: true });
+      return `Robi sagt: ${LINES[puppet.idx]}`;
+    }
+    const p = puppet || { idx: -1, alarm: false, verdict: null };
+    if (action === "live") {
+      puppet = null;
+      lastIdx = -1;
+      showAlarm(false);
+      if (status) { showChecks(status.checks || []); showVerdict(status.urteil); }
+      updateState();
+      return "Healthbot: Live-Anzeige";
+    }
+    if (action === "next") p.idx = Math.min(order.length - 1, p.idx + 1);
+    else if (action === "prev") p.idx = Math.max(-1, p.idx - 1);
+    else if (typeof action === "number") p.idx = action;
+    if (action === "alarm") { p.idx = order.length - 1; p.alarm = !p.alarm; p.verdict = null; }
+    else if (action === "ok") { p.verdict = p.verdict === "ok" ? null : "ok"; p.alarm = false; }
+    else { p.alarm = false; p.verdict = null; }
+    puppet = p;
+    showPuppet();
+    return p.verdict === "ok" ? "Anzeige: ansprechbar" : p.alarm ? "Anzeige: NOTFALL" : `Anzeige: Schritt ${p.idx + 1}`;
+  }
+
   hooks.healthbot = {
-    enter() { status.start(); updateState(); },
-    leave() { status.stop(); },
+    enter() {
+      $("hb-empty").hidden = true;
+      statusPoll.start();
+      cvPoll.start();
+      if (puppet) showPuppet(); else updateState();
+    },
+    leave() {
+      statusPoll.stop();
+      cvPoll.stop();
+      img.removeAttribute("src");
+      shownCamera = undefined;
+      cv = null;
+    },
+    frame: draw,
     state: updateState,
+    control,
   };
-  $("hb-sim").addEventListener("click", async () => {
+  $("hb-sim").addEventListener("click", simulatePerson);
+  async function simulatePerson() {
     try {
-      await api("/healthbot/simulation", { json: { szene: "liegt" } });
+      // scene names come from the server, they changed once already
+      const scenes = (status && status.szenen) || [];
+      const szene = scenes.includes("liegend_regungslos") ? "liegend_regungslos" : scenes[0] || "liegend_regungslos";
+      await api("/healthbot/simulation", { json: { szene } });
       toast("Simulierte Person liegt vor Robi", "info");
     } catch (err) {
       toast(`Simulation: ${err.message}`, "warning");
     }
-  });
+  }
+  hooks.healthbot.simulate = simulatePerson;
 })();
 
 // --- 11: telegram --------------------------------------------------------------------
