@@ -2,12 +2,6 @@
    deep blue canvas, petrol as brand colour, bright green only for things that are live.
    everything is laid out on a 1920x1080 stage that js scales to the screen */
 
-@property --sweep {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 360deg;
-}
-
 :root {
   --deep: #000028;
   --deep-2: #0a0a3c;
@@ -133,22 +127,12 @@ strong { color: var(--white); font-weight: 600; }
 .hud-text span { font-size: 14px; color: var(--grey-2); font-variant-numeric: tabular-nums; }
 .drive-hud.active .hud-text span { color: var(--bright); }
 
-/* --- slides and the lidar sweep transition --- */
+/* --- slides and the lidar interstitial --- */
 #deck { position: absolute; inset: 0; }
 .slide { position: absolute; inset: 0; padding: 130px 140px 120px; visibility: hidden; }
 .slide.on, .slide.leaving { visibility: visible; }
 .slide.leaving { z-index: 1; }
 .slide.on { z-index: 2; }
-.slide.on.sweeping {
-  --cx: 50%; --cy: 50%;
-  /* soft leading edge, like the fading trail of a radar */
-  -webkit-mask: conic-gradient(from 0deg at var(--cx) var(--cy), #000 calc(var(--sweep) - 18deg), transparent var(--sweep));
-  mask: conic-gradient(from 0deg at var(--cx) var(--cy), #000 calc(var(--sweep) - 18deg), transparent var(--sweep));
-}
-.slide.on.sweeping.rev {
-  -webkit-mask: conic-gradient(from 0deg at var(--cx) var(--cy), transparent calc(360deg - var(--sweep)), #000 calc(378deg - var(--sweep)));
-  mask: conic-gradient(from 0deg at var(--cx) var(--cy), transparent calc(360deg - var(--sweep)), #000 calc(378deg - var(--sweep)));
-}
 #sweep-line { position: absolute; inset: 0; width: 1920px; height: 1080px; pointer-events: none; z-index: 15; }
 
 canvas.fill { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
