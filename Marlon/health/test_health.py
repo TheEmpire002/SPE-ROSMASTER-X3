@@ -1080,6 +1080,45 @@ class FakeMap:
         return 1.0
 
 
+class WideMap:
+    """20 x 20 m, all free: a flat with several rooms, walls left out."""
+
+    origin = (-10.0, -10.0)
+    width = height = 200
+    resolution = 0.1
+
+    def is_free(self, x: float, y: float) -> bool:
+        return -10.0 <= x < 10.0 and -10.0 <= y < 10.0
+
+    def distance_at(self, x: float, y: float) -> float:
+        return 1.0
+
+
+def test_helper_stops_away() -> None:
+    print("Helper search starts away from the person")
+    victim = (1.0, 0.0)
+    a = Setup("liegend", by_map=True)
+    a.hb._target = {"x": victim[0], "y": victim[1], "rahmen": "karte"}
+    a.homing.occ_map = WideMap()
+    stops = a.hb._helper_stops(victim)
+    check("map: search points", bool(stops) and None not in stops, str(stops))
+    check("map: none near the person", all(math.dist(s, victim) >= config.HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M
+                                            for s in stops if s is not None), str(stops))
+    check("map: far means out of the room", config.HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M >= 5.0)
+    # a single small room: nothing 5 m away, the fallback distance still gives points
+    a.homing.occ_map = FakeMap()
+    stops = a.hb._helper_stops((2.0, 0.0))
+    check("small map: fallback points", bool(stops) and None not in stops
+          and all(math.dist(s, (2.0, 0.0)) >= config.HEALTH_HELPER_POINT_FALLBACK_M for s in stops), str(stops))
+    b = Setup("liegend")
+    b.hb._origin = (0.0, 0.0, 0.0)
+    b.world.place(2.0, -1.0, 0.0)
+    check("no map: straight back to the start, no look-around here", b.hb._helper_stops((2.5, -1.0)) == [(0.0, 0.0)],
+          str(b.hb._helper_stops((2.5, -1.0))))
+    b.world.place(0.2, 0.0, 0.0)
+    check("no map, started here: looks around here", b.hb._helper_stops((2.5, -1.0)) == [None])
+
+
 def test_search() -> None:
     print("Search points")
     x, y = search.position((1.0, 0.0, math.pi / 2), 90.0, 2.0)
@@ -1290,7 +1329,9 @@ async def case_fetch_help() -> None:
         check("helper followed", a.world.following)
         check("told the helper on arrival", config.HEALTH_HELPER_ARRIVED in a.voice.said, str(a.voice.said))
         check("no music, a helper is there", not a.mukke.played)
-        check("not driven home", (0.0, 0.0) not in [g[:2] for g in a.homing.goals], str(a.homing.goals))
+        # the start point is the first search point without a map, nothing else goes there
+        check("not driven home", all(g[2] == "Suchpunkt" for g in a.homing.goals if g[:2] == (0.0, 0.0)),
+              str(a.homing.goals))
         states = [e["zustand"] for e in s["timeline"]]
         check("searched and led", pr.SEEK_HELP in states and pr.LEAD in states, str(states))
         ox, oy = sim.STANDARD_LOCATION
@@ -1580,6 +1621,7 @@ def main() -> None:
         test_posture()
         test_camera_tilt_hold()
         test_search()
+        test_helper_stops_away()
         test_wellbeing_and_patient()
         asyncio.run(run_all())
     finally:

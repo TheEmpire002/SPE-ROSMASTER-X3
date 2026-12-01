@@ -1451,3 +1451,10 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Result:** Still no new endpoints. Checked in headless Chrome against the mock server: W → `vx` 0.2, Q → `omega` 0.8, Shift+D → `vy` −0.4, release and blur stop; „Hier stehe ich“ sends `map_pose` and the panel switches to "Sucht seine Position"; no JS errors on any of the 13 slides. Layout overlaps found in screenshots fixed.
 - **Problems:** `goto` is rejected while the localization is unsure, so the help has to come first. The presenter-data files are large (about 2 MB; the cloud is only loaded on the 3D slide).
 - **Open:** Test on the robot with the beamer: driving latency over WLAN, frame rate of the point cloud on the presenting laptop.
+
+### 01.12.2026 – Healthbot: look for a helper away from the person (Marlon, with Claude)
+
+- **What:** The helper search no longer starts next to the person on the floor. With a map, search points must be at least 5 m from the person (2.5 m if the map has none that far); without a map it drives straight back to where the check started and looks around there. Branch `zustandserkennung` first brought up to date with `main` (fast-forward, main already contained it).
+- **Why:** After finding the person the robot first looked around close by. That makes little sense: if someone else were in the same room, they would have noticed the person lying there. Help is more likely further away.
+- **Result:** New test: without a map the first look-around happens at the start point, not at the person; with a map no search point is closer than 5 m to the person. All healthbot tests and the map test pass.
+- **Open:** Try it on the robot. With a small map the fallback of 2.5 m may still keep it in the same room.

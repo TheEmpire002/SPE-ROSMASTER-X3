@@ -1849,6 +1849,15 @@ check started.
   from where the check started (someone reported it from there). The
   record has `helper` (`opfer`, `gefunden`, `gefolgt`).
 
+**Helper search away from the person (01.12.).** Anyone in the same room
+would have noticed the person on the floor already, so the helper search no
+longer starts there. With a map the search points are at least
+`HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M` (5 m) from the person, nearest first;
+a map without such points (a single room) falls back to
+`HEALTH_HELPER_POINT_FALLBACK_M` (2.5 m). Without a map it drives straight
+back to where the check started and looks around there; it only looks around
+on the spot when the check started there.
+
 **Fourth robot test of 24.11.** Follow-up fixes:
 
 - **Stops before the reported spot.** The spot is where the person lies, so

@@ -1471,23 +1471,24 @@ class Healthbot:
     def _helper_stops(self, victim) -> list[tuple[float, float] | None]:
         """Where to look for a helper, None meaning right here.
 
-        With a map: search points across it away from the person on the
-        floor, so it first drives away from them. Without a map: here, then
-        the place where the check started (someone reported it from there).
+        Never right by the person first: anyone in the same room would have
+        noticed them already. With a map: search points far from the person
+        on the floor, nearest first. Without a map: the place where the check
+        started (someone reported it from there); only if it started here,
+        right here.
         """
         pose = self._frame_pose()
         occ = getattr(self._homing, "occ_map", None) if self._by_map() else None
         if occ is not None and pose is not None:
-            points = search.search_points(occ, pose[:2], config.HEALTH_HELPER_POINT_SPACING_M,
-                                          config.HEALTH_HELPER_POINT_CLEARANCE_M,
-                                          config.HEALTH_HELPER_POINTS_MAX, avoid=victim,
-                                          avoid_m=config.HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M)
-            if points:
-                return list(points)
-        stops: list[tuple[float, float] | None] = [None]
+            for avoid_m in (config.HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M, config.HEALTH_HELPER_POINT_FALLBACK_M):
+                points = search.search_points(occ, pose[:2], config.HEALTH_HELPER_POINT_SPACING_M,
+                                              config.HEALTH_HELPER_POINT_CLEARANCE_M,
+                                              config.HEALTH_HELPER_POINTS_MAX, avoid=victim, avoid_m=avoid_m)
+                if points:
+                    return list(points)
         if self._origin is not None and pose is not None and math.dist(self._origin[:2], pose[:2]) > 0.5:
-            stops.append(self._origin[:2])
-        return stops
+            return [self._origin[:2]]
+        return [None]
 
     async def _fetch_help(self) -> bool | None:
         """Find an upright person, ask them to follow, lead them to the victim.
