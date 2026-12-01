@@ -2104,7 +2104,16 @@ office point cloud from the deck (title slide, 3D slide). The page is a
   pose detection with its overlay (boxes, skeleton, „liegt“ in red, the
   judged person as „Healthbot prüft“). While the slide is shown it polls
   `/healthbot/status` and `/zustand/status`; the latter keeps the pose
-  detection on, as on the `/healthbot` page.
+  detection on, as on the `/healthbot` page. A minimap in the corner (from
+  `/api/mapping/ws`, like the map slide) shows Robi, the healthbot's own
+  route (`healthbot.fahrt`), the check area, the person on the floor,
+  viewpoints, helper search points and the people the camera sees. The big
+  view follows the phase: map while the healthbot drives, the main camera
+  (`standard` from `/cameras`) while it looks around (`anfahrt` without a
+  drive, `hilfe`, `hilfe_suchen`), otherwise the pose camera with the
+  overlay. A click on the small view (or `K`/`C` in operator mode) swaps
+  until the next phase. The big „NOTFALL“ goes away after 10 s; the verdict
+  stays on the camera.
 - **Operator mode („Regie“), the fallback when a live demo fails:** a tap on
   `^` (the key left of 1) arms it. Armed, only a small dot and the result of
   the last key show at the bottom left; the key list appears while `^` is
@@ -2122,6 +2131,7 @@ office point cloud from the deck (title slide, 3D slide). The page is a
   | `1`–`6` · `.` `,` | healthbot | show this step / next / previous (display only) |
   | `7` · `8` · `0` | healthbot | show the emergency alarm · show „ansprechbar“ · back to the live display |
   | `R`          | healthbot   | `say` the sentence of the shown step |
+  | `K` · `C`    | healthbot   | swap map and camera · main camera ⇄ pose camera (display only) |
   | `1` `2` `3` `4` `0` | interaction | `interaction_start`, `follow`, `follow_pause`, `follow_resume`, `interaction_stop` |
   | `+` · `-`    | interaction | `camera_tilt` ±5° |
   | Shift+`1`–`4` · Shift+`0` | interaction | show a gesture as recognised · back to live (display only) |

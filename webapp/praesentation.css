@@ -372,6 +372,17 @@ canvas.full { z-index: 0; left: 560px; width: auto; right: 0; -webkit-mask-image
 /* camera with the pose overlay on top, the steps and the checks below */
 .hb-visual { display: flex; flex-direction: column; gap: 22px; }
 .frame.hb-cam { position: relative; inset: auto; flex: 1 1 auto; min-height: 0; }
+/* both layers animate between full size and the small view in the top right corner */
+.hb-layer { position: absolute; top: 0; right: 0; width: 100%; height: 100%; overflow: hidden; z-index: 0; transition: top 0.5s, right 0.5s, width 0.5s, height 0.5s; }
+.hb-layer img, .hb-layer canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.hb-camlayer { background: #00001a; }
+.hb-maplayer { background: rgba(0, 0, 30, 0.9); }
+.hb-cam:not(.swap) .hb-maplayer, .hb-cam.swap .hb-camlayer {
+  top: 18px; right: 18px; width: 340px; height: 220px; z-index: 4; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.hb-cam.nomap:not(.swap) .hb-maplayer { display: none; }
+.hb-cam:not(.swap) .hb-maplayer .cv-tag, .hb-cam.swap .hb-camlayer .cv-tag { left: 8px; top: 8px; font-size: 11px; padding: 3px 7px; }
 .cv-tag {
   position: absolute; left: 66px; top: 20px; z-index: 3; padding: 5px 12px; border-radius: 6px;
   font: 600 15px/1.2 ui-monospace, Consolas, monospace; color: var(--bright); background: rgba(0, 0, 30, 0.75); border: 1px solid var(--line);

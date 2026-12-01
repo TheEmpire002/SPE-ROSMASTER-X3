@@ -1189,6 +1189,8 @@ const director = (() => {
       ["7", "Digit7", false, "NOTFALL-Alarm an/aus", hb("alarm")],
       ["8", "Digit8", false, "Ergebnis „ansprechbar“", hb("ok")],
       ["0", "Digit0", false, "zurück zur Live-Anzeige", hb("live")],
+      ["K", "KeyK", false, "Karte ⇄ Kamera groß", hb("swap")],
+      ["C", "KeyC", false, "Hauptkamera ⇄ Pose-Kamera", hb("camera")],
       ...[0, 1, 2, 3, 4, 5].map((i) => [null, `Digit${i + 1}`, false, null, hb(i)]),
       [null, "Period", false, null, hb("next")],
       [null, "Comma", false, null, hb("prev")],
@@ -1942,6 +1944,7 @@ function b64bytes(b64) {
 })();
 
 // --- 5: map with goal drives and "Hier stehe ich" -----------------------------------
+const mapShared = {};  // the healthbot minimap decodes the map the same way
 (() => {
   const canvas = $("c-karte");
   const surface = canvas2d(canvas);
@@ -1993,6 +1996,8 @@ function b64bytes(b64) {
       : null;
     return { map: m, walls };
   }
+
+  mapShared.build = buildMap;
 
   function open() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -2723,6 +2728,11 @@ function b64bytes(b64) {
 (() => {
   const order = ["anfahrt", "gesamtbild", "ansprechen", "anstupsen", "nachfrage", "hilfe"];
   const alias = { hilfe_suchen: "hilfe", hinfuehren: "hilfe" };
+  // the big alarm covers the slide, so it goes again after a while; the verdict stays
+  const ALARM_SHOW_S = 10;
+  // in these states robi looks around for someone, the main camera shows that best
+  const SEARCH_STATES = ["anfahrt", "hilfe", "hilfe_suchen"];
+  const MINIMAP_MIN_SPAN_M = 5;
   // what robi says in a step, for the operator to replay by key
   const LINES = [
     "Ich fahre jetzt zu der Person.",
@@ -2741,7 +2751,7 @@ function b64bytes(b64) {
   ];
   const img = $("hb-img");
   const surface = canvas2d($("hb-cv"));
-  let lastIdx = -1, alarmShown = false;
+  let lastIdx = -1, alarmShown = false, alarmTimer = 0;
   let status = null;     // last /healthbot/status
   let cv = null;         // last /zustand/status (people and keypoints)
   let shownCamera;
@@ -2766,9 +2776,13 @@ function b64bytes(b64) {
   }
 
   // the keypoints belong to the pose camera; over another camera they would sit beside the person
-  function showCamera() {
+  function poseCamera() {
     const fromCv = cv && cv.erkennung && cv.erkennung.pose && cv.erkennung.pose.kamera;
-    const name = (status && status.kamera) || fromCv || null;
+    return (status && status.kamera) || fromCv || null;
+  }
+
+  function showCamera() {
+    const name = view().cam === "haupt" && mainCamera ? mainCamera : poseCamera();
     if (name === shownCamera && img.getAttribute("src")) return;
     shownCamera = name;
     img.src = name ? `/camera/${encodeURIComponent(name)}/stream?t=${Date.now()}` : `/camera/stream?t=${Date.now()}`;
@@ -2837,6 +2851,11 @@ function b64bytes(b64) {
     const { ctx, w, h } = surface();
     ctx.clearRect(0, 0, w, h);
     const tag = $("hb-cv-tag");
+    if (view().cam === "haupt" && mainCamera && mainCamera !== poseCamera()) {
+      tag.textContent = "Hauptkamera";
+      tag.classList.remove("alert");
+      return;
+    }
     const people = (cv && cv.personen) || [];
     const checking = status && status.aktiv && status.person;
     const lyingNow = people.some((p) => p.liegend && p.liegend.zustand === "auffaellig");
@@ -2858,6 +2877,196 @@ function b64bytes(b64) {
     if (checking && !people.length) drawPerson(ctx, { ...status.person, pruefung: true }, lines, P, minConf);
   }
 
+  // --- minimap: what robi plans, from the same feed as the map slide
+  const mapSurface = canvas2d($("hb-map"));
+  const mapView = new MapView(1, 1);
+  let onSlide = false, mapSocket = null, hbMap = null, mapInfo = null, mapFitted = false;
+  let mainCamera = null;
+  let manual = null;  // the operator's choice { big, cam, key }, until the phase changes
+
+  function openMap() {
+    if (mapSocket) return;
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${proto}//${location.host}/api/mapping/ws`);
+    mapSocket = socket;
+    socket.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "map" && msg.data && mapShared.build) {
+        const built = mapShared.build(msg.data);
+        if (built) hbMap = built.map;
+      } else if (msg.type === "ortung") {
+        mapInfo = msg.data;
+      }
+    };
+    socket.onclose = () => {
+      if (mapSocket !== socket) return;
+      mapSocket = null;
+      setTimeout(() => { if (onSlide) openMap(); }, 2000);
+    };
+  }
+
+  function closeMap() {
+    const socket = mapSocket;
+    mapSocket = null;
+    if (socket) socket.close();
+  }
+
+  // the healthbot drives with its own planner; its route is under healthbot.fahrt
+  function hbRoute() {
+    const o = mapInfo || {};
+    const own = o.healthbot && o.healthbot.fahrt;
+    return own && own.aktiv ? own : o.fahrt || {};
+  }
+
+  // driving: the map; looking around: the main camera; checking: the pose camera with its overlay
+  function autoView() {
+    const hb = (live.state && live.state.healthbot) || {};
+    const route = hbRoute();
+    if (hb.aktiv && route.aktiv && hbMap) return { big: "karte", cam: "pose", key: "fahrt" };
+    if (hb.aktiv && SEARCH_STATES.includes(hb.zustand)) return { big: "kamera", cam: "haupt", key: `sucht-${hb.zustand}` };
+    return { big: "kamera", cam: "pose", key: hb.aktiv ? "prueft" : "ruhe" };
+  }
+
+  function view() {
+    const auto = autoView();
+    if (manual && manual.key !== auto.key) manual = null;
+    const v = manual || auto;
+    return hbMap ? v : { ...v, big: "kamera" };
+  }
+
+  function swapView() {
+    if (!hbMap) return "Keine Karte geladen";
+    const v = view();
+    manual = { ...v, big: v.big === "karte" ? "kamera" : "karte", key: autoView().key };
+    return manual.big === "karte" ? "Groß: Karte" : "Groß: Kamera";
+  }
+
+  function switchCamera() {
+    const v = view();
+    manual = { ...v, cam: v.cam === "haupt" ? "pose" : "haupt", key: autoView().key };
+    return manual.cam === "haupt" ? "Hauptkamera" : "Pose-Kamera mit KI";
+  }
+
+  // a click on the small view brings it to the front
+  $("hb-maplayer").addEventListener("click", () => { if (!$("hb-cam").classList.contains("swap")) swapView(); });
+  $("hb-camlayer").addEventListener("click", () => { if ($("hb-cam").classList.contains("swap")) swapView(); });
+
+  function miniTarget(w, h) {
+    const o = mapInfo || {};
+    const hv = o.healthbot || {};
+    const pose = (o.ortung && o.ortung.pose) || (live.state && live.state.karte && live.state.karte.pose) || null;
+    const route = hbRoute();
+    const pts = [];
+    if (pose) pts.push([pose.x, pose.y]);
+    if (hv.ziel) pts.push(hv.ziel);
+    if (hv.opfer) pts.push(hv.opfer);
+    for (const p of hv.suchpunkte || []) pts.push(p);
+    if (route.aktiv && Array.isArray(route.ziel)) pts.push(route.ziel);
+    const t = new MapView(w, h);
+    if (!pts.length) {
+      if (hbMap.known) t.fit(...hbMap.known, 0.9); else t.fitMap(hbMap);
+      return t;
+    }
+    // frame what matters, but never closer than a few metres across
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const half = MINIMAP_MIN_SPAN_M / 2;
+    t.fit(Math.min(...xs, cx - half), Math.min(...ys, cy - half), Math.max(...xs, cx + half), Math.max(...ys, cy + half), 0.8);
+    return t;
+  }
+
+  function drawMini() {
+    $("hb-cam").classList.toggle("nomap", !hbMap);
+    if (!hbMap) return;
+    const { ctx, w, h } = mapSurface();
+    if (!w || !h) return;
+    ctx.clearRect(0, 0, w, h);
+    mapView.width = w; mapView.height = h;
+    // glide towards the framing instead of jumping with every pose update
+    const t = miniTarget(w, h);
+    const k = mapFitted ? 0.08 : 1;
+    mapView.scale += (t.scale - mapView.scale) * k;
+    mapView.mx += (t.mx - mapView.mx) * k;
+    mapView.my += (t.my - mapView.my) * k;
+    mapFitted = true;
+
+    const o = mapInfo || {};
+    const hv = o.healthbot || {};
+    const route = hbRoute();
+    const pose = (o.ortung && o.ortung.pose) || (live.state && live.state.karte && live.state.karte.pose) || null;
+    const P = (p) => mapView.toCanvas(p[0], p[1]);
+    const now = performance.now();
+    const [left, top] = mapView.toCanvas(hbMap.x0, hbMap.y0 + hbMap.height * hbMap.resolution);
+    const size = hbMap.resolution * mapView.scale;
+    ctx.imageSmoothingEnabled = size * stageScale < 3;
+    ctx.drawImage(hbMap.image, left, top, hbMap.width * size, hbMap.height * size);
+    const big = w > 500;
+    const r = big ? 1 : 0.6;
+
+    // area of the check around the reported spot
+    if (Array.isArray(hv.ziel)) {
+      const [x, y] = P(hv.ziel);
+      ctx.strokeStyle = "rgba(255,144,0,0.85)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.arc(x, y, Math.max(8, (hv.radius_m || 1) * mapView.scale), 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    // viewpoints around the spot, filled once reached
+    for (const [px, py, done] of hv.blickpunkte || []) {
+      const [x, y] = P([px, py]);
+      ctx.fillStyle = done ? C.petrol : "rgba(255,255,255,0.55)";
+      ctx.fillRect(x - 4 * r, y - 4 * r, 8 * r, 8 * r);
+    }
+    // helper search points, the current one bright
+    (hv.suchpunkte || []).forEach((p, i) => {
+      const [x, y] = P(p);
+      const now_ = i === hv.suchpunkt;
+      ctx.strokeStyle = now_ ? C.bright : "rgba(179,179,190,0.75)";
+      ctx.lineWidth = now_ ? 3 : 1.5;
+      ctx.beginPath(); ctx.arc(x, y, 9 * r, 0, Math.PI * 2); ctx.stroke();
+    });
+    // planned route with flowing dashes
+    if (route.aktiv && Array.isArray(route.weg) && route.weg.length > 1) {
+      ctx.strokeStyle = C.bright;
+      ctx.lineWidth = big ? 3 : 2;
+      ctx.setLineDash([10 * r, 8 * r]);
+      ctx.lineDashOffset = -now / 40;
+      ctx.beginPath();
+      route.weg.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    // people the camera sees
+    for (const p of hv.personen || []) {
+      const [x, y] = P([p.x, p.y]);
+      ctx.fillStyle = C.cyan;
+      ctx.beginPath(); ctx.arc(x, y, 6 * r, 0, Math.PI * 2); ctx.fill();
+    }
+    // the person on the floor, pulsing
+    if (Array.isArray(hv.opfer)) {
+      const [x, y] = P(hv.opfer);
+      const pulse = (now / 900) % 1;
+      ctx.strokeStyle = `rgba(255,38,64,${1 - pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, (8 + pulse * 22) * r, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = C.red;
+      ctx.beginPath(); ctx.arc(x, y, 7 * r, 0, Math.PI * 2); ctx.fill();
+    }
+    if (pose) {
+      const [x, y] = P([pose.x, pose.y]);
+      drawRobotIcon(ctx, x, y, ((pose.winkel || 0) * Math.PI) / 180, clamp(0.32 * mapView.scale, 14, 30), C.bright);
+    }
+
+    const n = (hv.suchpunkte || []).length;
+    $("hb-map-tag").textContent = route.aktiv && route.wartet ? `Karte · ${route.wartet}`
+      : route.aktiv && route.rest_m ? `Karte · fährt, noch ${fmt(route.rest_m, 1)} m`
+      : route.aktiv ? "Karte · plant den Weg"
+      : n ? `Karte · Helfersuche ${(hv.suchpunkt ?? 0) + 1}/${n}`
+      : hv.ziel ? "Karte · Prüfbereich" : "Karte";
+  }
+
   function showSteps(idx, finished) {
     const items = document.querySelectorAll("#hb-steps li");
     items.forEach((li, i) => {
@@ -2869,9 +3078,24 @@ function b64bytes(b64) {
   }
 
   function showAlarm(alarm, text) {
-    $("hb-alarm").hidden = !alarm;
+    const el = $("hb-alarm");
     if (text) $("hb-alarm-text").textContent = text;
-    if (alarm && !alarmShown && hasGsap) gsap.fromTo("#hb-alarm div", { scale: 2.2, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.7, ease: "expo.out" });
+    if (alarm && !alarmShown) {
+      if (hasGsap) {
+        gsap.killTweensOf(el);
+        gsap.set(el, { clearProps: "opacity" });
+        gsap.fromTo("#hb-alarm div", { scale: 2.2, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.7, ease: "expo.out" });
+      }
+      el.hidden = false;
+      clearTimeout(alarmTimer);
+      alarmTimer = setTimeout(() => {
+        if (!hasGsap) { el.hidden = true; return; }
+        gsap.to(el, { opacity: 0, duration: 0.8, onComplete: () => { el.hidden = true; gsap.set(el, { clearProps: "opacity" }); } });
+      }, ALARM_SHOW_S * 1000);
+    } else if (!alarm) {
+      clearTimeout(alarmTimer);
+      el.hidden = true;
+    }
     alarmShown = alarm;
   }
 
@@ -2900,6 +3124,8 @@ function b64bytes(b64) {
 
   // operator control: the display follows the keys instead of the robot
   function control(action) {
+    if (action === "swap") return swapView();
+    if (action === "camera") return switchCamera();
     if (action === "say") {
       if (!puppet || puppet.idx < 0) return "Erst einen Schritt wählen";
       send({ type: "say", text: LINES[puppet.idx], vorrang: true });
@@ -2928,18 +3154,29 @@ function b64bytes(b64) {
   hooks.healthbot = {
     enter() {
       $("hb-empty").hidden = true;
+      onSlide = true;
       statusPoll.start();
       cvPoll.start();
+      openMap();
+      api("/cameras").then((d) => { mainCamera = d.standard || null; }).catch(() => {});
       if (puppet) showPuppet(); else updateState();
     },
     leave() {
+      onSlide = false;
+      closeMap();
       statusPoll.stop();
       cvPoll.stop();
       img.removeAttribute("src");
       shownCamera = undefined;
       cv = null;
     },
-    frame: draw,
+    frame() {
+      const v = view();
+      $("hb-cam").classList.toggle("swap", v.big === "karte");
+      showCamera();
+      draw();
+      drawMini();
+    },
     state: updateState,
     control,
   };

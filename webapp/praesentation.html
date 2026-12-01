@@ -316,10 +316,14 @@
           <div class="status-line" id="hb-status">Bereit</div>
         </div>
         <div class="visual hb-visual">
-          <div class="frame hb-cam">
-            <img id="hb-img" alt="Kamera des Healthbots"><canvas id="hb-cv"></canvas><div class="scanline"></div>
-            <div class="frame-empty" id="hb-empty" hidden>Kein Kamerabild</div>
-            <div class="cv-tag" id="hb-cv-tag">Pose-KI</div>
+          <div class="frame hb-cam nomap" id="hb-cam">
+            <div class="hb-layer hb-camlayer" id="hb-camlayer">
+              <img id="hb-img" alt="Kamera des Healthbots"><canvas id="hb-cv"></canvas>
+              <div class="frame-empty" id="hb-empty" hidden>Kein Kamerabild</div>
+              <div class="cv-tag" id="hb-cv-tag">Pose-KI</div>
+            </div>
+            <div class="hb-layer hb-maplayer" id="hb-maplayer"><canvas id="hb-map"></canvas><div class="cv-tag" id="hb-map-tag">Karte</div></div>
+            <div class="scanline"></div>
             <div class="verdict" id="hb-verdict" hidden></div>
           </div>
           <ol class="stepper" id="hb-steps">
