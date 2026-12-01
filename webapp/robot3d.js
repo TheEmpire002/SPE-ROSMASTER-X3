@@ -198,24 +198,30 @@ void main() {
 
 const POINT_VS = `
 attribute vec3 aPos; attribute vec4 aColor;
-uniform mat4 uProj, uView; uniform float uSize; uniform float uScale;
-varying vec4 vColor;
+uniform mat4 uProj, uView; uniform float uSize; uniform float uScale; uniform float uReveal;
+varying vec4 vColor; varying float vEdge;
 void main() {
   vec4 p = uView * vec4(aPos, 1.0);
   gl_Position = uProj * p;
   gl_PointSize = clamp(uSize * uScale / max(-p.z, 0.05), 1.5, 64.0);
   vColor = aColor;
+  // reveal from the floor upwards: above the line hidden, just below it glowing
+  vEdge = uReveal - aPos.z;
+  if (vEdge < 0.0) gl_PointSize = 0.0;
 }`;
 
 const POINT_FS = `
 precision mediump float;
-varying vec4 vColor; uniform float uSoft;
+varying vec4 vColor; varying float vEdge; uniform float uSoft;
 void main() {
+  if (vEdge < 0.0) discard;
   vec2 q = gl_PointCoord * 2.0 - 1.0;
   float r = dot(q, q);
   if (r > 1.0) discard;
   float a = mix(1.0, 1.0 - r, uSoft);
-  gl_FragColor = vec4(vColor.rgb * (1.0 + uSoft * (1.0 - r)), vColor.a * a);
+  float glow = clamp(1.0 - vEdge / 0.12, 0.0, 1.0);
+  vec3 c = mix(vColor.rgb * (1.0 + uSoft * (1.0 - r)), vec3(0.0, 1.0, 0.725), glow);
+  gl_FragColor = vec4(c, max(vColor.a * a, glow));
 }`;
 
 const FLAT_VS = `
@@ -283,7 +289,9 @@ class Scene3D {
     this.root = new Node3D();
     this.clouds = [];
     this.flats = [];
-    this.rim = opts.rim || [0.08, 0.2, 0.42];
+    this.rim = opts.rim || [0.0, 0.32, 0.3];
+    // the presenter stage is css-scaled, the canvas must render at the scaled size to stay sharp
+    this.pixelScale = opts.pixelScale || (() => 1);
     this.camera = {
       target: opts.target || [0, 0, 0.1],
       yaw: opts.yaw ?? -0.7,
@@ -353,7 +361,7 @@ class Scene3D {
   createCloud(opts = {}) {
     const cloud = {
       buf: this.gl.createBuffer(), count: 0, size: opts.size ?? 0.02, soft: opts.soft ?? 0,
-      blend: opts.blend ?? false, visible: true,
+      blend: opts.blend ?? false, visible: true, reveal: 1e6,
     };
     this.clouds.push(cloud);
     return cloud;
@@ -389,7 +397,7 @@ class Scene3D {
   }
 
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min((window.devicePixelRatio || 1) * this.pixelScale(), 2.5);
     const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
     const h = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -495,6 +503,7 @@ class Scene3D {
         }
         gl.uniform1f(p.loc.uSize, cloud.size);
         gl.uniform1f(p.loc.uSoft, cloud.soft);
+        gl.uniform1f(p.loc.uReveal, cloud.reveal);
         gl.bindBuffer(gl.ARRAY_BUFFER, cloud.buf);
         gl.enableVertexAttribArray(p.loc.aPos);
         gl.vertexAttribPointer(p.loc.aPos, 3, gl.FLOAT, false, 28, 0);
@@ -511,7 +520,7 @@ class Scene3D {
 }
 
 // --- floor: soft shadow, glowing rings ------------------------------------------
-function addFloor(scene, radius = 0.5, color = [0.3, 0.6, 1.0]) {
+function addFloor(scene, radius = 0.5, color = [0.0, 0.76, 0.71]) {
   const v = [];
   const seg = 64;
   // shadow under the robot, dark in the middle, fading out
@@ -551,10 +560,11 @@ const ROBOT_DIM = {
   wheelY: 0.105, // half the track
 };
 
+// dark navy body with petrol light, the siemens palette of the presentation
 const COLORS = {
-  chassis: "#3b414d",
-  chassisDark: "#262a32",
-  plate: "#16181d",
+  chassis: "#33384f",
+  chassisDark: "#20233a",
+  plate: "#15172b",
   gold: "#c9a24e",
   silver: "#b9bec7",
   rubber: "#1b1d22",
@@ -562,7 +572,7 @@ const COLORS = {
   hailo: "#2a4f8c",
   lidar: "#24282f",
   black: "#0e1013",
-  accent: [0.25, 0.65, 1.0],
+  accent: [0.0, 1.0, 0.725],
   red: [1.0, 0.18, 0.2],
 };
 
@@ -596,7 +606,7 @@ function buildRobot(scene) {
   const R = ROBOT_DIM;
 
   // lower chassis with motor housings
-  body.box(0, 0, 0.052, 0.27, 0.15, 0.028, COLORS.chassis, 0, { top: "#454c59" });
+  body.box(0, 0, 0.052, 0.27, 0.15, 0.028, COLORS.chassis, 0, { top: "#3d4360" });
   body.box(0.137, 0, 0.052, 0.006, 0.12, 0.02, COLORS.chassisDark);
   body.box(-0.137, 0, 0.052, 0.006, 0.12, 0.02, COLORS.chassisDark);
   for (const sx of [1, -1]) {
@@ -619,7 +629,7 @@ function buildRobot(scene) {
     for (const sy of [0.065, -0.065]) body.cylinder("z", sx, sy, 0.1, 0.004, 0.06, 8, COLORS.gold);
   }
   // top plate with glowing edges
-  body.box(0, 0, 0.132, 0.275, 0.17, 0.005, COLORS.plate, 0, { top: "#1d2026" });
+  body.box(0, 0, 0.132, 0.275, 0.17, 0.005, COLORS.plate, 0, { top: "#1c1f36" });
   body.box(0, 0.0855, 0.132, 0.25, 0.002, 0.003, COLORS.accent, 0.9);
   body.box(0, -0.0855, 0.132, 0.25, 0.002, 0.003, COLORS.accent, 0.9);
   body.box(0, 0.0755, 0.047, 0.21, 0.002, 0.004, COLORS.accent, 0.6);
@@ -634,7 +644,7 @@ function buildRobot(scene) {
   body.cylinder("z", -0.1, 0.05, 0.142, 0.02, 0.016, 18, "#202329", "#17191e");
   for (let i = 0; i < 3; i++) body.cylinder("z", -0.1, 0.05, 0.1505 + i * 0.0001, 0.016 - i * 0.005, 0.0005, 18, "#32363e");
   // servo bracket for the person camera
-  body.box(0.05, 0, 0.15, 0.02, 0.04, 0.03, "#1a4fa0");
+  body.box(0.05, 0, 0.15, 0.02, 0.04, 0.03, "#007d7d");
   body.box(0.05, 0, 0.178, 0.012, 0.004, 0.03, COLORS.silver);
   const bodyNode = root.add(new Node3D(scene.createMesh(body)));
   bodyNode.local = M4.identity();
@@ -699,7 +709,7 @@ function buildRobot(scene) {
 }
 
 // flat arrow on the floor pointing along +x, length 1, scaled by the caller
-function buildArrow(scene, color = [0.3, 0.75, 1.0]) {
+function buildArrow(scene, color = [0.0, 1.0, 0.725]) {
   const g = new Geometry();
   g.quad([0, -0.012, 0.004], [0.78, -0.012, 0.004], [0.78, 0.012, 0.004], [0, 0.012, 0.004], color, 0.9);
   g.tri([0.78, -0.05, 0.004], [1, 0, 0.004], [0.78, 0.05, 0.004], color, 0.9);

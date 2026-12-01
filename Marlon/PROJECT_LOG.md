@@ -1439,3 +1439,14 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Why:** For the final presentation we want to show the features one after the other in a way that looks good, instead of jumping between the web app, `/map` and `/healthbot`.
 - **Result:** No new endpoints, only the page route. Drive and other commands go through `/ws` and the watchdog; data and a few demos (Telegram message, simulated person, 3D recording) use existing HTTP endpoints. All test scripts and the smoke test pass. Every slide checked in headless Chrome against the mock server (screenshots); fixed label overlap on the hardware slide and the lidar outline crossing the title.
 - **Open:** Try it on the robot with the beamer and the clicker (real streams, frame rate of the 3D model on the presenting laptop).
+
+### 30.11.2026 – Presenter mode rework: team deck look, WASDQE driving, localization help (Marlon, with Claude)
+
+- **What:** Reworked `/praesentation` after the first try.
+  - **Look:** Siemens colours and the lidar-sweep slide transition from the team's slide deck; recorded office map (title slide, drawn in like on the deck) and office point cloud (3D slide, revealed bottom-up) taken over from the deck. The lidar slide is now a slow-motion top view with the beam painting the points, plus the strip "what arrives in the robot" (one distance per angle). Animations with GSAP (stored locally, free license): text split in, counters, camera flights to each hardware part, wires drawn on the architecture slide.
+  - **Driving:** Robi can be driven by hand on every slide with W/A/S/D/Q/E (Shift = fast), so he can be brought wherever he is needed during the talk. A HUD at the bottom shows keys and speed.
+  - **Localization help:** on the map slide, „Hier stehe ich“ sets Robi's position and heading by click and drag (`map_pose`). A banner appears when he does not know where he is. Zoom and pan on the map.
+- **Why:** In the first try Robi could not find himself on the map and there was no way to help him; also he could only be moved with the buttons on the driving slide. The team deck already had the nicer look and real recordings.
+- **Result:** Still no new endpoints. Checked in headless Chrome against the mock server: W → `vx` 0.2, Q → `omega` 0.8, Shift+D → `vy` −0.4, release and blur stop; „Hier stehe ich“ sends `map_pose` and the panel switches to "Sucht seine Position"; no JS errors on any of the 13 slides. Layout overlaps found in screenshots fixed.
+- **Problems:** `goto` is rejected while the localization is unsure, so the help has to come first. The presenter-data files are large (about 2 MB; the cloud is only loaded on the 3D slide).
+- **Open:** Test on the robot with the beamer: driving latency over WLAN, frame rate of the point cloud on the presenting laptop.

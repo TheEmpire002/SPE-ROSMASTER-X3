@@ -8,360 +8,389 @@
 </head>
 <body>
 
-<div class="bg" aria-hidden="true">
-  <div class="bg-blob b1"></div>
-  <div class="bg-blob b2"></div>
-  <div class="bg-blob b3"></div>
-  <div class="bg-grid"></div>
-</div>
+<!-- 1920x1080 stage, scaled to the screen so every beamer shows the same layout -->
+<div id="stage">
+  <div class="bg" aria-hidden="true"><div class="bg-glow g1"></div><div class="bg-glow g2"></div><div class="bg-dots"></div></div>
 
-<header class="bar">
-  <a class="brand" href="/" title="Zur normalen Steuerung">
-    <span class="brand-dot"></span>ROBI <span class="brand-sub">· ROSMASTER X3</span>
-  </a>
-  <nav id="dots" class="dots" aria-label="Folien"></nav>
-  <div class="bar-end">
-    <div id="conn" class="conn off"><span class="conn-dot"></span><span id="conn-text">getrennt</span></div>
-    <button id="fullscreen" class="icon-btn" title="Vollbild (F)">⛶</button>
-  </div>
-</header>
-
-<main id="deck">
-
-  <!-- 0: title -->
-  <section class="slide title-slide" data-id="titel">
-    <canvas class="stage3d" id="c-titel"></canvas>
-    <div class="title-text">
-      <div class="kicker">SPE-Projekt · Hilfsroboter</div>
-      <h1 class="mega">Robi</h1>
-      <p class="tagline">Ein Roboter, der <em>sieht</em>, <em>versteht</em> — und <em>hilft</em>, wenn es darauf ankommt.</p>
-      <div class="chips">
-        <span class="chip">Raspberry Pi 5</span><span class="chip">360° Lidar</span>
-        <span class="chip">Tiefenkamera</span><span class="chip">KI an Bord</span><span class="chip">Sprache</span>
-      </div>
-      <div class="live-line" id="title-live">Verbinde mit Robi …</div>
+  <header class="chrome-top">
+    <a class="brand" href="/" title="Zur normalen Steuerung">Robi <span>· ROSMASTER X3</span></a>
+    <nav id="dots" class="dots" aria-label="Folien"></nav>
+    <div class="chrome-end">
+      <div id="conn" class="conn off"><span class="conn-dot"></span><span id="conn-text">getrennt</span></div>
+      <button id="fullscreen" class="icon-btn" title="Vollbild (F)">⛶</button>
     </div>
-    <div class="hint">Weiter mit <kbd>→</kbd></div>
-  </section>
+  </header>
 
-  <!-- 1: hardware -->
-  <section class="slide" data-id="hardware">
-    <div class="split">
-      <div class="copy">
-        <div class="kicker">01 · Hardware</div>
-        <h2>Klein, aber voll ausgestattet</h2>
-        <p class="lead">Basis ist der Yahboom ROSMASTER&nbsp;X3. Sensoren, Rechenleistung und Software haben wir zu einem Hilfsroboter zusammengebaut.</p>
-        <ul class="parts">
-          <li data-step data-anchor="lidar"><b>RPLIDAR A1</b><span>360°-Laserscanner, 5,5 Umdrehungen pro Sekunde</span></li>
-          <li data-step data-anchor="depth"><b>Orbbec Astra</b><span>Tiefenkamera: Abstand für jeden Bildpunkt</span></li>
-          <li data-step data-anchor="camera"><b>Logitech C270 auf Servo</b><span>Personenkamera, neigt sich selbst nach</span></li>
-          <li data-step data-anchor="pi"><b>Raspberry Pi 5 + Hailo</b><span>Gehirn und KI-Beschleuniger</span></li>
-          <li data-step data-anchor="wheel"><b>Mecanum-Räder</b><span>vorwärts, seitwärts, auf der Stelle drehen</span></li>
-          <li data-step data-anchor="speaker"><b>Lautsprecher &amp; Mikrofon</b><span>spricht und versteht — komplett offline</span></li>
-          <li data-step data-anchor="battery"><b>Akku</b><span id="hw-akku">Spannung wird überwacht</span></li>
-        </ul>
-      </div>
-      <div class="visual">
-        <canvas class="stage3d" id="c-hardware"></canvas>
-        <svg class="callout-lines" id="hw-lines"></svg>
-        <div class="callouts" id="hw-labels"></div>
-        <div class="visual-note">Ziehen zum Drehen · Mausrad zum Zoomen</div>
-      </div>
-    </div>
-  </section>
+  <main id="deck">
 
-  <!-- 2: architecture -->
-  <section class="slide" data-id="architektur">
-    <div class="kicker center">02 · Software</div>
-    <h2 class="center">Ein Server, alle Wege</h2>
-    <p class="lead center narrow">Reines Python auf dem Pi. Ein FastAPI-Server ist die einzige Tür nach außen — alles spricht über WebSocket und HTTP mit ihm. Jeder Fahrbefehl muss durch den Sicherheits-Watchdog.</p>
-    <div class="arch">
-      <svg class="arch-wires" id="arch-wires" viewBox="0 0 1000 420" preserveAspectRatio="none"></svg>
-      <div class="arch-col" data-step>
-        <div class="arch-head">Clients</div>
-        <div class="node" data-node="app">📱 Web-App</div>
-        <div class="node" data-node="pres">🖥️ Präsentation</div>
-        <div class="node" data-node="esp">⌚ ESP32</div>
-        <div class="node" data-node="tg">✈️ Telegram</div>
+    <!-- 0: title, the lidar uncovers the office map robi drew itself -->
+    <section class="slide s-title" data-id="titel" data-chapter="" data-sweep="72% 55%">
+      <canvas class="fill" id="c-titel"></canvas>
+      <div class="title-text">
+        <div class="kicker">Praxisprojekt · Yahboom ROSMASTER X3</div>
+        <h1 class="mega split-chars">Robi</h1>
+        <p class="tagline">Ein Helferroboter, der <strong>hinschaut</strong>, <strong>nachfragt</strong> und <strong>Hilfe holt</strong>.</p>
+        <div class="chips">
+          <span class="chip">Raspberry Pi 5</span><span class="chip">360° Lidar</span>
+          <span class="chip">Tiefenkamera</span><span class="chip">KI an Bord</span><span class="chip">Sprache offline</span>
+        </div>
+        <div class="live-line" id="title-live">Verbinde mit Robi …</div>
       </div>
-      <div class="arch-col" data-step>
-        <div class="arch-head">Raspberry Pi 5</div>
-        <div class="node big" data-node="server">⚡ FastAPI-Server<small>WebSocket · HTTP · Live-Bilder</small></div>
-        <div class="node guard" data-node="guard">🛡️ Watchdog<small>Tempolimit · Totmannschalter · Kollisionsschutz</small></div>
-      </div>
-      <div class="arch-col" data-step>
-        <div class="arch-head">Fähigkeiten</div>
-        <div class="node" data-node="nav">🗺️ Karte &amp; Navigation</div>
-        <div class="node" data-node="ki">🧠 KI: Personen &amp; Objekte</div>
-        <div class="node" data-node="voice">🗣️ Sprache &amp; Stimme</div>
-        <div class="node" data-node="health">❤️ Healthbot</div>
-      </div>
-      <div class="arch-col" data-step>
-        <div class="arch-head">Hardware</div>
-        <div class="node" data-node="motors">⚙️ Motoren</div>
-        <div class="node" data-node="lidar">📡 Lidar</div>
-        <div class="node" data-node="cams">📷 Kameras</div>
-        <div class="node" data-node="mic">🎤 Mikro &amp; Lautsprecher</div>
-      </div>
-    </div>
-    <div class="facts" data-step>
-      <div class="fact"><b>0,5 s</b><span>ohne Befehl → Robi hält an</span></div>
-      <div class="fact"><b>USB-Aussetzer</b><span>Treiber verbinden sich selbst neu</span></div>
-      <div class="fact"><b>Offline</b><span>KI, Sprache und Karte laufen ohne Internet</span></div>
-    </div>
-  </section>
+      <p class="map-note">Diese Karte hat Robi selbst gezeichnet: <b id="title-cells">475 × 530</b> Zellen à 5 cm, live per Lidar.</p>
+    </section>
 
-  <!-- 3: driving -->
-  <section class="slide" data-id="fahren">
-    <div class="split">
-      <div class="copy">
-        <div class="kicker">03 · Bewegung</div>
-        <h2>Fährt in jede Richtung</h2>
-        <p class="lead">Mecanum-Räder haben schräge Rollen. Je nachdem, wie die vier Räder zusammenspielen, fährt Robi vorwärts, seitwärts, schräg — oder dreht sich auf der Stelle.</p>
-        <div class="demo">
-          <div class="demo-title">Live-Demo</div>
-          <div class="dpad">
-            <button class="act" data-cmd='{"type":"move","richtung":"vor","meter":0.5}'>↑<small>0,5 m vor</small></button>
-            <button class="act" data-cmd='{"type":"move","richtung":"links","meter":0.4}'>←<small>seitwärts</small></button>
-            <button class="act" data-cmd='{"type":"turn","grad":360}'>⟲<small>Pirouette</small></button>
-            <button class="act" data-cmd='{"type":"move","richtung":"rechts","meter":0.4}'>→<small>seitwärts</small></button>
-            <button class="act" data-cmd='{"type":"move","richtung":"zurueck","meter":0.5}'>↓<small>0,5 m zurück</small></button>
+    <!-- 1: hardware -->
+    <section class="slide" data-id="hardware" data-chapter="Das ist Robi" data-sweep="70% 55%">
+      <div class="split">
+        <div class="copy">
+          <div class="kicker">01 · Hardware</div>
+          <h2 class="split-words">Klein, aber voll ausgestattet</h2>
+          <p class="lead">Fahrwerk und Board von Yahboom, alles darüber haben wir selbst gebaut und programmiert.</p>
+          <ul class="parts">
+            <li data-step data-anchor="lidar"><b>RPLIDAR A1</b><span>360°-Laserscanner: 1080 Abstände, 7,5-mal pro Sekunde</span></li>
+            <li data-step data-anchor="depth"><b>Orbbec Astra</b><span>Tiefenkamera: Abstand für jeden Bildpunkt</span></li>
+            <li data-step data-anchor="camera"><b>Logitech C270 auf Servo</b><span>Personenkamera, neigt sich selbst nach (−30° bis +60°)</span></li>
+            <li data-step data-anchor="pi"><b>Raspberry Pi 5 + Hailo-10H</b><span>16 GB RAM, KI-Beschleuniger mit 40 TOPS</span></li>
+            <li data-step data-anchor="wheel"><b>Mecanum-Räder</b><span>vorwärts, seitwärts, auf der Stelle drehen</span></li>
+            <li data-step data-anchor="speaker"><b>Lautsprecher &amp; Mikrofon</b><span>spricht und versteht — komplett offline</span></li>
+            <li data-step data-anchor="battery"><b>Akku 12 V</b><span id="hw-akku">Spannung wird überwacht</span></li>
+          </ul>
+        </div>
+        <div class="visual">
+          <canvas class="fill" id="c-hardware"></canvas>
+          <svg class="callout-lines" id="hw-lines"></svg>
+          <div class="callouts" id="hw-labels"></div>
+          <div class="visual-note">Ziehen zum Drehen · Mausrad zum Zoomen</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2: architecture -->
+    <section class="slide" data-id="architektur" data-chapter="Software" data-sweep="50% 50%">
+      <div class="kicker">02 · Software</div>
+      <h2 class="split-words">Ein Server, alle Wege</h2>
+      <p class="lead wide">Reines Python auf dem Pi, kein ROS. Ein FastAPI-Server ist die einzige Tür nach außen, und jeder Fahrbefehl muss durch den Sicherheits-Watchdog.</p>
+      <div class="arch">
+        <svg class="arch-wires" id="arch-wires"></svg>
+        <div class="arch-col" data-step>
+          <div class="arch-head">Clients</div>
+          <div class="node" data-node="app">Web-App</div>
+          <div class="node" data-node="pres">Präsentation</div>
+          <div class="node" data-node="esp">ESP32</div>
+          <div class="node" data-node="tg">Telegram</div>
+        </div>
+        <div class="arch-col" data-step>
+          <div class="arch-head">Raspberry Pi 5</div>
+          <div class="node big" data-node="server">FastAPI-Server<small>WebSocket · HTTP · Live-Bilder</small></div>
+          <div class="node guard" data-node="guard">Watchdog<small>Tempolimit · Totmannschalter · Kollisionsschutz</small></div>
+        </div>
+        <div class="arch-col" data-step>
+          <div class="arch-head">Fähigkeiten</div>
+          <div class="node" data-node="nav">Karte &amp; Navigation</div>
+          <div class="node" data-node="ki">KI: Personen &amp; Objekte</div>
+          <div class="node" data-node="voice">Sprache &amp; Stimme</div>
+          <div class="node" data-node="health">Healthbot</div>
+        </div>
+        <div class="arch-col" data-step>
+          <div class="arch-head">Hardware</div>
+          <div class="node" data-node="motors">Motoren</div>
+          <div class="node" data-node="lidar">Lidar</div>
+          <div class="node" data-node="cams">Kameras</div>
+          <div class="node" data-node="mic">Mikro &amp; Lautsprecher</div>
+        </div>
+      </div>
+      <div class="facts" data-step>
+        <div class="fact"><b data-count="0.5" data-decimals="1">0,5</b><i>s</i><span>ohne Befehl → Robi hält an</span></div>
+        <div class="fact"><b data-count="281">281</b><span>Commits in vier Wochen</span></div>
+        <div class="fact"><b>Offline</b><span>KI, Sprache und Karte laufen ohne Internet</span></div>
+      </div>
+    </section>
+
+    <!-- 3: driving -->
+    <section class="slide" data-id="fahren" data-chapter="Bewegen" data-sweep="70% 55%">
+      <div class="split">
+        <div class="copy">
+          <div class="kicker">03 · Bewegung</div>
+          <h2 class="split-words">Fährt in jede Richtung</h2>
+          <p class="lead">Mecanum-Räder haben schräge Rollen. Je nachdem, wie die vier Räder zusammenspielen, fährt Robi vorwärts, seitwärts, schräg oder dreht sich auf der Stelle.</p>
+          <div class="keys-big" id="keys-big" aria-hidden="true">
+            <div class="kb" data-key="KeyQ"><b>Q</b><span>drehen</span></div>
+            <div class="kb" data-key="KeyW"><b>W</b><span>vor</span></div>
+            <div class="kb" data-key="KeyE"><b>E</b><span>drehen</span></div>
+            <div class="kb" data-key="KeyA"><b>A</b><span>links</span></div>
+            <div class="kb" data-key="KeyS"><b>S</b><span>zurück</span></div>
+            <div class="kb" data-key="KeyD"><b>D</b><span>rechts</span></div>
+          </div>
+          <p class="hint-line">Gedrückt halten zum Fahren, <kbd>Shift</kbd> = schneller. Geht auf jeder Folie.</p>
+          <div class="demo">
+            <button class="act" data-cmd='{"type":"move","richtung":"vor","meter":0.5}'>0,5 m vor</button>
+            <button class="act" data-cmd='{"type":"move","richtung":"links","meter":0.4}'>seitwärts</button>
+            <button class="act" data-cmd='{"type":"turn","grad":360}'>Pirouette</button>
+          </div>
+          <div class="readout">
+            <div><span>vorwärts</span><b id="ro-vx">0,00</b><i>m/s</i></div>
+            <div><span>seitwärts</span><b id="ro-vy">0,00</b><i>m/s</i></div>
+            <div><span>Drehung</span><b id="ro-om">0</b><i>°/s</i></div>
           </div>
         </div>
-        <div class="readout">
-          <div><span>vorwärts</span><b id="ro-vx">0,00</b><i>m/s</i></div>
-          <div><span>seitwärts</span><b id="ro-vy">0,00</b><i>m/s</i></div>
-          <div><span>Drehung</span><b id="ro-om">0</b><i>°/s</i></div>
+        <div class="visual">
+          <canvas class="fill" id="c-fahren"></canvas>
+          <div class="visual-note">Die Räder im Modell drehen sich so wie am echten Robi</div>
         </div>
       </div>
-      <div class="visual">
-        <canvas class="stage3d" id="c-fahren"></canvas>
-        <div class="visual-note">Die Räder im Modell drehen sich so wie am echten Robi</div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 4: lidar -->
-  <section class="slide" data-id="lidar">
-    <div class="split">
-      <div class="copy">
-        <div class="kicker">04 · Wahrnehmung</div>
-        <h2>Rundumblick mit Laser</h2>
-        <p class="lead">Der Lidar misst ringsum die Abstände — mehrere hundert Punkte pro Umdrehung, mehr als fünfmal pro Sekunde. Daraus entstehen Kollisionsschutz, Karte und Ortung.</p>
-        <div class="stats">
-          <div class="stat"><b id="li-points">–</b><span>Punkte pro Umdrehung</span></div>
-          <div class="stat"><b id="li-near">–</b><span>nächstes Hindernis</span></div>
-          <div class="stat"><b id="li-coll">–</b><span>Kollisionsschutz</span></div>
+    <!-- 4: lidar -->
+    <section class="slide" data-id="lidar" data-chapter="Sehen" data-sweep="68% 42%">
+      <div class="split">
+        <div class="copy">
+          <div class="kicker">04 · Wahrnehmung</div>
+          <h2 class="split-words">1080 Abstände, 7,5-mal pro Sekunde</h2>
+          <p class="lead">Der RPLIDAR A1 dreht sich und misst ringsum von 15&nbsp;cm bis 12&nbsp;m. Daraus entsteht alles andere: Hindernisse, Ortung, Karte.</p>
+          <div class="stats">
+            <div class="stat"><b id="li-points">–</b><span>gültige Punkte</span></div>
+            <div class="stat"><b id="li-near">–</b><span>nächstes Hindernis</span></div>
+            <div class="stat"><b id="li-coll">–</b><span>Kollisionsschutz</span></div>
+          </div>
+          <div class="demo"><button class="act" id="li-toggle">Kollisionsschutz umschalten</button></div>
+          <div class="story" data-step>
+            <p><strong>Erster Test, erste Kollision.</strong> Der Lidar war gespiegelt und um 90° verdreht eingebaut. Gefunden haben wir es mit einer Hand vor dem Sensor: sie stand bei −90° statt bei 0°.</p>
+          </div>
         </div>
-        <div class="demo">
-          <button class="act wide" id="li-toggle">Kollisionsschutz umschalten</button>
+        <div class="visual">
+          <canvas class="fill" id="c-lidar"></canvas>
+          <div class="visual-note" id="li-note">Live vom Lidar</div>
         </div>
       </div>
-      <div class="visual">
-        <canvas class="radar" id="c-lidar"></canvas>
-        <div class="visual-note" id="li-note">Live-Daten vom Lidar</div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 5: map -->
-  <section class="slide" data-id="karte">
-    <div class="split wide-visual">
-      <div class="copy">
-        <div class="kicker">05 · Karte &amp; Navigation</div>
-        <h2>Weiß, wo er ist</h2>
-        <p class="lead">SLAM zeichnet die Karte, Scan-Matching findet die Position darin, ein A*-Planer sucht den Weg um Wände und Möbel.</p>
-        <div class="callout-box">👆 <b>Tipp auf die Karte</b> — Robi plant eine Route und fährt hin.</div>
-        <div class="demo">
-          <button class="act" data-cmd='{"type":"home"}'>🏠 Nach Hause</button>
-          <button class="act ghost" data-cmd='{"type":"goto_cancel"}'>Fahrt abbrechen</button>
+    <!-- 5: map -->
+    <section class="slide" data-id="karte" data-chapter="Orientieren" data-sweep="66% 50%">
+      <div class="split wide-visual">
+        <div class="copy">
+          <div class="kicker">05 · Karte &amp; Navigation</div>
+          <h2 class="split-words">Weiß, wo er ist</h2>
+          <p class="lead">Robi zeichnet die Karte selbst, gleicht jeden Lidar-Scan mit ihr ab und plant mit A* den Weg um Wände und Möbel.</p>
+          <div class="loc" id="loc">
+            <span class="loc-light"></span>
+            <div><b id="loc-title">Ortung</b><span id="loc-text">warte auf Daten …</span></div>
+            <i id="loc-share"></i>
+          </div>
+          <div class="modes" id="map-modes">
+            <button class="mode on" data-mode="ziel"><b>Hierhin fahren</b><span>Klick auf die Karte</span></button>
+            <button class="mode" data-mode="pose"><b>Hier stehe ich</b><span>Klick auf Robis Platz, ziehen = Blickrichtung</span></button>
+          </div>
+          <div class="demo">
+            <button class="act" data-cmd='{"type":"home"}'>Zum Startpunkt</button>
+            <button class="act ghost" data-cmd='{"type":"goto_cancel"}'>Fahrt abbrechen</button>
+          </div>
+          <div class="status-line" id="map-status">Warte auf Karte …</div>
         </div>
-        <div class="status-line" id="map-status">Warte auf Karte …</div>
+        <div class="visual">
+          <canvas class="fill mapcanvas" id="c-karte"></canvas>
+          <div class="lost-banner" id="lost-banner" hidden>
+            <b>Robi ist unsicher, wo er steht</b>
+            <span>Auf seinen Platz klicken und in Blickrichtung ziehen. Der Scan zeigt, ob es passt.</span>
+            <button class="act" id="lost-help">Position zeigen</button>
+          </div>
+          <div class="visual-note" id="map-note">Klick = Ziel · Mausrad zoomt · Rechts ziehen verschiebt · Rechtsklick: ganze Karte</div>
+        </div>
       </div>
-      <div class="visual">
-        <canvas class="mapcanvas" id="c-karte"></canvas>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 6: 3d room -->
-  <section class="slide" data-id="raum3d">
-    <div class="split wide-visual">
-      <div class="copy">
+    <!-- 6: 3d room -->
+    <section class="slide" data-id="raum3d" data-chapter="Orientieren" data-sweep="60% 55%">
+      <canvas class="fill full" id="c-raum3d"></canvas>
+      <div class="overlay-copy">
         <div class="kicker">06 · 3D</div>
-        <h2>Der Raum in 3D</h2>
-        <p class="lead">Beim Fahren tastet die Tiefenkamera die Umgebung ab. Aus jedem Bild werden farbige 3-cm-Blöcke an der richtigen Stelle der Karte — so wächst ein 3D-Modell des Raums.</p>
+        <h2 class="split-words">Derselbe Raum, in Farbe und 3D</h2>
+        <p class="lead">Die Orbbec-Tiefenkamera färbt jeden 3-cm-Würfel mit dem Kamerabild ein. Beim Fahren wächst so ein 3D-Modell des Raums.</p>
+        <div class="seg" id="r3-source">
+          <button class="on" data-src="aufnahme">Aufnahme Büro</button>
+          <button data-src="live">Live vom Roboter</button>
+        </div>
         <div class="stats">
-          <div class="stat"><b id="r3-count">–</b><span>Blöcke</span></div>
+          <div class="stat"><b id="r3-count">–</b><span>Würfel</span></div>
           <div class="stat"><b id="r3-color">–</b><span>mit echter Farbe</span></div>
         </div>
         <div class="demo">
-          <button class="act" id="r3-rec">● 3D-Aufnahme</button>
           <button class="act ghost" id="r3-colors">Farben: echt</button>
+          <button class="act" id="r3-rec">● 3D-Aufnahme</button>
         </div>
         <div class="status-line" id="r3-status">Lade 3D-Modell …</div>
       </div>
-      <div class="visual">
-        <canvas class="stage3d" id="c-raum3d"></canvas>
-        <div class="visual-note">Ziehen zum Drehen · Rechtsklick zum Verschieben · Mausrad zum Zoomen</div>
-      </div>
-    </div>
-  </section>
+      <div class="visual-note right">Ziehen zum Drehen · Rechtsklick verschiebt · Mausrad zoomt</div>
+    </section>
 
-  <!-- 7: ai -->
-  <section class="slide" data-id="ki">
-    <div class="split wide-visual">
-      <div class="copy">
-        <div class="kicker">07 · Künstliche Intelligenz</div>
-        <h2>Erkennt Menschen und Dinge</h2>
-        <p class="lead">Ein Hailo-KI-Chip rechnet die neuronalen Netze direkt auf dem Roboter — ohne Cloud. YOLO findet Objekte, ein Pose-Netz die 17 Gelenkpunkte eines Menschen.</p>
-        <div class="tabs" id="ki-tabs">
-          <button class="tab on" data-src="/objekte/stream">Objekte</button>
-          <button class="tab" data-src="/tiefe/ueberlagert/stream">Tiefenbild</button>
-          <button class="tab" data-src="/camera/personen/stream">Personenkamera</button>
+    <!-- 7: ai -->
+    <section class="slide" data-id="ki" data-chapter="Erkennen" data-sweep="66% 50%">
+      <div class="split wide-visual">
+        <div class="copy">
+          <div class="kicker">07 · Künstliche Intelligenz</div>
+          <h2 class="split-words">Erkennt Menschen und Dinge</h2>
+          <p class="lead">Der Hailo-Chip rechnet die neuronalen Netze direkt auf dem Roboter, ohne Cloud. YOLO findet 80 Arten von Objekten, ein Pose-Netz die 17 Gelenkpunkte eines Menschen.</p>
+          <div class="tabs" id="ki-tabs">
+            <button class="tab on" data-src="/objekte/stream">Objekte</button>
+            <button class="tab" data-src="/tiefe/ueberlagert/stream">Tiefenbild</button>
+            <button class="tab" data-src="/camera/personen/stream">Personenkamera</button>
+          </div>
+          <div class="objects" id="ki-objects"></div>
+          <div class="stats">
+            <div class="stat"><b id="ki-ms">–</b><span>Rechenzeit pro Bild</span></div>
+            <div class="stat"><b id="ki-count">–</b><span>erkannte Objekte</span></div>
+          </div>
         </div>
-        <div class="objects" id="ki-objects"></div>
-        <div class="stats">
-          <div class="stat"><b id="ki-ms">–</b><span>Rechenzeit pro Bild</span></div>
-          <div class="stat"><b id="ki-count">–</b><span>erkannte Objekte</span></div>
+        <div class="visual">
+          <div class="frame"><img id="ki-img" alt="Kamerabild"><div class="scanline"></div><div class="frame-empty" id="ki-empty" hidden>Kein Kamerabild</div></div>
         </div>
       </div>
-      <div class="visual">
-        <div class="frame"><img id="ki-img" alt="Kamerabild"><div class="frame-empty" id="ki-empty">Kein Kamerabild</div></div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 8: interaction -->
-  <section class="slide" data-id="interaktion">
-    <div class="split wide-visual">
-      <div class="copy">
-        <div class="kicker">08 · Interaktion</div>
-        <h2>Versteht Gesten</h2>
-        <p class="lead">Kein Controller nötig: Robi sieht die Körperhaltung und reagiert auf Handzeichen.</p>
-        <div class="gestures" id="gestures">
-          <div class="gesture" data-mode="folgen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l10-22"/></svg><b>Arm hoch</b><span>folgt dir</span></div>
-          <div class="gesture" data-mode="bereit"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14-14M30 26l14-14"/></svg><b>Beide Hände hoch</b><span>Stopp</span></div>
-          <div class="gesture" data-mode="herkommen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l16 4l-2-12"/></svg><b>Winken</b><span>kommt her</span></div>
-          <div class="gesture" data-mode="weggehen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l22 6"/><path class="swipe" d="M44 22h12M50 18l6 4l-6 4"/></svg><b>Wischen</b><span>weicht zurück</span></div>
+    <!-- 8: interaction -->
+    <section class="slide" data-id="interaktion" data-chapter="Folgen und Zuhören" data-sweep="66% 50%">
+      <div class="split wide-visual">
+        <div class="copy">
+          <div class="kicker">08 · Interaktion</div>
+          <h2 class="split-words">Versteht Gesten</h2>
+          <p class="lead">Kein Controller nötig: Robi sieht die Körperhaltung und reagiert auf Handzeichen.</p>
+          <div class="gestures" id="gestures">
+            <div class="gesture" data-mode="folgen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l10-22"/></svg><b>Arm hoch</b><span>folgt dir</span></div>
+            <div class="gesture" data-mode="bereit"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14-14M30 26l14-14"/></svg><b>Beide Hände hoch</b><span>Stopp</span></div>
+            <div class="gesture" data-mode="herkommen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l16 4l-2-12"/></svg><b>Winken</b><span>kommt her</span></div>
+            <div class="gesture" data-mode="weggehen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l22 6"/><path class="swipe" d="M44 22h12M50 18l6 4l-6 4"/></svg><b>Wischen</b><span>weicht zurück</span></div>
+          </div>
+          <div class="demo">
+            <button class="act" data-cmd='{"type":"interaction_start"}'>Interaktion an</button>
+            <button class="act" data-cmd='{"type":"follow"}'>Folge mir</button>
+            <button class="act ghost" data-cmd='{"type":"interaction_stop"}'>Aus</button>
+          </div>
+          <div class="status-line" id="ia-status">Interaktion aus</div>
         </div>
-        <div class="demo">
-          <button class="act" data-cmd='{"type":"interaction_start"}'>✋ Interaktion an</button>
-          <button class="act" data-cmd='{"type":"follow"}'>🚶 Folge mir</button>
-          <button class="act ghost" data-cmd='{"type":"interaction_stop"}'>Aus</button>
+        <div class="visual">
+          <div class="frame"><img id="ia-img" alt="Personenkamera"><canvas id="ia-skel"></canvas><div class="frame-empty" id="ia-empty" hidden>Kein Kamerabild</div></div>
         </div>
-        <div class="status-line" id="ia-status">Interaktion aus</div>
       </div>
-      <div class="visual">
-        <div class="frame"><img id="ia-img" alt="Personenkamera"><canvas id="ia-skel"></canvas><div class="frame-empty" id="ia-empty">Kein Kamerabild</div></div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 9: voice -->
-  <section class="slide" data-id="sprache">
-    <div class="split">
-      <div class="copy">
-        <div class="kicker">09 · Sprache</div>
-        <h2>Hört zu und antwortet</h2>
-        <p class="lead">Spracherkennung und Sprachausgabe laufen offline auf dem Pi. Mit dem Weckwort <b>„Robi“</b> nimmt er Befehle an — „Stopp“ geht immer.</p>
-        <div class="phrases">
-          <span>„Robi, folge mir“</span><span>„Robi, komm her“</span><span>„Robi, fahr nach Hause“</span><span>„Stopp!“</span>
+    <!-- 9: voice -->
+    <section class="slide" data-id="sprache" data-chapter="Folgen und Zuhören" data-sweep="70% 50%">
+      <div class="split">
+        <div class="copy">
+          <div class="kicker">09 · Sprache</div>
+          <h2 class="split-words">Hört zu und antwortet</h2>
+          <p class="lead">Spracherkennung (Vosk) und Sprachausgabe (Piper) laufen offline auf dem Pi. Mit dem Weckwort <strong>„Robi“</strong> nimmt er Befehle an, „Stopp“ geht immer.</p>
+          <div class="phrases">
+            <span>„Robi, folge mir“</span><span>„Robi, komm her“</span><span>„Robi, fahr nach Hause“</span><span>„Stopp!“</span>
+          </div>
+          <div class="demo">
+            <button class="act" data-say="Hallo zusammen! Ich bin Robi, euer Helferroboter. Schön, dass ihr da seid.">Begrüßung</button>
+            <button class="act" data-say="Warum werden Roboter nie müde? Weil sie immer gut aufgeladen sind.">Witz</button>
+          </div>
+          <form class="say-form" id="say-form">
+            <input id="say-text" maxlength="300" placeholder="Robi etwas sagen lassen …" autocomplete="off">
+            <button class="act" type="submit">Sagen</button>
+          </form>
         </div>
-        <div class="demo">
-          <button class="act" data-say="Hallo zusammen! Ich bin Robi, euer Hilfsroboter. Schön, dass ihr da seid.">👋 Begrüßung</button>
-          <button class="act" data-say="Warum werden Roboter nie müde? Weil sie immer gut aufgeladen sind.">😄 Witz</button>
+        <div class="visual voice-visual">
+          <div class="mic" id="mic"><canvas id="mic-wave"></canvas><div class="mic-core">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M8 21h8"/></svg></div></div>
+          <div class="bubble heard"><small>Robi hat gehört</small><div id="vo-heard">…</div><div class="cmd-chip" id="vo-cmd" hidden></div></div>
+          <div class="bubble said"><small>Robi sagt</small><div id="vo-said">…</div></div>
         </div>
-        <form class="say-form" id="say-form">
-          <input id="say-text" maxlength="300" placeholder="Robi etwas sagen lassen …" autocomplete="off">
-          <button class="act" type="submit">Sagen</button>
-        </form>
       </div>
-      <div class="visual voice-visual">
-        <div class="mic" id="mic"><div class="mic-ring r1"></div><div class="mic-ring r2"></div><div class="mic-core">🎤</div></div>
-        <div class="bubble heard"><small>Robi hat gehört</small><div id="vo-heard">…</div><div class="cmd-chip" id="vo-cmd" hidden></div></div>
-        <div class="bubble said"><small>Robi sagt</small><div id="vo-said">…</div></div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 10: healthbot -->
-  <section class="slide" data-id="healthbot">
-    <div class="split">
-      <div class="copy">
-        <div class="kicker">10 · Healthbot</div>
-        <h2>Hilft, wenn jemand Hilfe braucht</h2>
-        <p class="lead">Liegt jemand am Boden? Robi fährt hin, schaut genau hin, spricht die Person an, stupst sie sanft an — und holt Hilfe, wenn keine Reaktion kommt.</p>
-        <div class="demo">
-          <button class="act" data-cmd='{"type":"health_check"}'>❤️ Check hier starten</button>
-          <button class="act ghost" data-cmd='{"type":"health_stop"}'>Abbrechen</button>
-          <button class="act ghost" id="hb-sim" hidden>🧍 Person simulieren</button>
+    <!-- 10: healthbot -->
+    <section class="slide" data-id="healthbot" data-chapter="Helfen" data-sweep="70% 50%">
+      <div class="split">
+        <div class="copy">
+          <div class="kicker">10 · Healthbot</div>
+          <h2 class="split-words">Hilft, wenn jemand Hilfe braucht</h2>
+          <p class="lead">Liegt jemand am Boden? Robi fährt hin, schaut genau hin, spricht die Person an, stupst sie sanft an und holt Hilfe, wenn keine Reaktion kommt.</p>
+          <p class="fine">Prototyp, kein Medizinprodukt. Robi trifft keine medizinischen Entscheidungen, er alarmiert immer einen Menschen.</p>
+          <div class="demo">
+            <button class="act" data-cmd='{"type":"health_check"}'>Check hier starten</button>
+            <button class="act ghost" data-cmd='{"type":"health_stop"}'>Abbrechen</button>
+            <button class="act ghost" id="hb-sim" hidden>Person simulieren</button>
+          </div>
+          <div class="status-line" id="hb-status">Bereit</div>
         </div>
-        <div class="status-line" id="hb-status">Bereit</div>
+        <div class="visual hb-visual">
+          <ol class="timeline" id="hb-steps">
+            <li data-state="anfahrt"><b>Anfahrt</b><span>fährt zur Person</span></li>
+            <li data-state="gesamtbild"><b>Hinschauen</b><span>liegt sie? bewegt sie sich?</span></li>
+            <li data-state="ansprechen"><b>Ansprechen</b><span>„Hallo, hören Sie mich?“</span></li>
+            <li data-state="anstupsen"><b>Anstupsen</b><span>sanft, mit den Rädern</span></li>
+            <li data-state="nachfrage"><b>Nachfragen</b><span>wartet auf eine Antwort</span></li>
+            <li data-state="hilfe"><b>Hilfe holen</b><span>Alarm, Telegram, Helfer suchen</span></li>
+          </ol>
+          <div class="checks" id="hb-checks"></div>
+          <div class="verdict" id="hb-verdict" hidden></div>
+        </div>
       </div>
-      <div class="visual hb-visual">
-        <ol class="timeline" id="hb-steps">
-          <li data-state="anfahrt"><b>Anfahrt</b><span>fährt zur Person</span></li>
-          <li data-state="gesamtbild"><b>Hinschauen</b><span>liegt sie? bewegt sie sich?</span></li>
-          <li data-state="ansprechen"><b>Ansprechen</b><span>„Hallo, hören Sie mich?“</span></li>
-          <li data-state="anstupsen"><b>Anstupsen</b><span>sanft, mit den Rädern</span></li>
-          <li data-state="nachfrage"><b>Nachfragen</b><span>wartet auf eine Antwort</span></li>
-          <li data-state="hilfe"><b>Hilfe holen</b><span>Alarm, Telegram, Helfer suchen</span></li>
-        </ol>
-        <div class="checks" id="hb-checks"></div>
-        <div class="verdict" id="hb-verdict" hidden></div>
-      </div>
-    </div>
-    <div class="alarm" id="hb-alarm" hidden><div>⚠ NOTFALL</div><small id="hb-alarm-text">Eine Person reagiert nicht.</small></div>
-  </section>
+      <div class="alarm" id="hb-alarm" hidden><div>NOTFALL</div><small id="hb-alarm-text">Eine Person reagiert nicht.</small></div>
+    </section>
 
-  <!-- 11: telegram -->
-  <section class="slide" data-id="telegram">
-    <div class="split">
-      <div class="copy">
-        <div class="kicker">11 · Benachrichtigung</div>
-        <h2>Meldet sich aufs Handy</h2>
-        <p class="lead">Im Notfall — oder auf Wunsch — schickt Robi eine Nachricht per Telegram. So erfährt jemand davon, auch wenn niemand im Raum ist.</p>
-        <div class="demo">
-          <button class="act" id="tg-send">✈️ Grüße aus der Präsentation senden</button>
+    <!-- 11: telegram -->
+    <section class="slide" data-id="telegram" data-chapter="Helfen" data-sweep="72% 50%">
+      <div class="split">
+        <div class="copy">
+          <div class="kicker">11 · Benachrichtigung</div>
+          <h2 class="split-words">Meldet sich aufs Handy</h2>
+          <p class="lead">Im Notfall, oder auf Wunsch, schickt Robi eine Nachricht per Telegram. So erfährt jemand davon, auch wenn niemand im Raum ist.</p>
+          <div class="demo"><button class="act" id="tg-send">Grüße aus der Präsentation senden</button></div>
+          <div class="status-line" id="tg-status"></div>
         </div>
-        <div class="status-line" id="tg-status"></div>
-      </div>
-      <div class="visual">
-        <div class="phone">
-          <div class="phone-notch"></div>
-          <div class="phone-head"><span class="avatar">🤖</span><div><b>Robi</b><small>Bot</small></div></div>
-          <div class="phone-chat" id="tg-chat">
-            <div class="msg">🤖 Robi ist bereit.</div>
-            <div class="msg alarm-msg">⚠️ <b>Notfall:</b> Eine Person reagiert nicht. Position: Wohnzimmer.</div>
+        <div class="visual">
+          <div class="phone">
+            <div class="phone-notch"></div>
+            <div class="phone-head"><span class="avatar">R</span><div><b>Robi</b><small>Bot</small></div></div>
+            <div class="phone-chat" id="tg-chat">
+              <div class="msg">Robi ist bereit.</div>
+              <div class="msg alarm-msg"><b>Notfall:</b> Eine Person reagiert nicht. Position: Büro, am Fenster.</div>
+            </div>
           </div>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 12: thanks -->
-  <section class="slide title-slide" data-id="danke">
-    <canvas class="stage3d" id="c-danke"></canvas>
-    <div class="title-text">
-      <h1 class="mega">Danke!</h1>
-      <p class="tagline">Fragen? Robi beantwortet sie gern — fast alle.</p>
-      <div class="chips recap">
-        <span class="chip">Mecanum-Fahrwerk</span><span class="chip">Lidar &amp; SLAM</span><span class="chip">A*-Navigation</span>
-        <span class="chip">3D-Raummodell</span><span class="chip">Objekt- &amp; Personenerkennung</span><span class="chip">Gesten</span>
-        <span class="chip">Sprache offline</span><span class="chip">Healthbot</span><span class="chip">Telegram</span>
+    <!-- 12: thanks -->
+    <section class="slide s-title s-thanks" data-id="danke" data-chapter="" data-sweep="50% 50%">
+      <canvas class="fill" id="c-danke"></canvas>
+      <div class="title-text center">
+        <h1 class="mega split-chars">Danke!</h1>
+        <p class="tagline">Fragen? Robi steht bereit.</p>
+        <div class="chips recap">
+          <span class="chip">Mecanum-Fahrwerk</span><span class="chip">Lidar &amp; Karte</span><span class="chip">A*-Navigation</span>
+          <span class="chip">3D-Raummodell</span><span class="chip">Objekte &amp; Personen</span><span class="chip">Gesten</span>
+          <span class="chip">Sprache offline</span><span class="chip">Healthbot</span><span class="chip">Telegram</span>
+        </div>
       </div>
+    </section>
+
+  </main>
+
+  <footer class="chrome-bottom">
+    <div class="chapter" id="chapter"></div>
+    <div class="drive-hud" id="drive-hud" title="Robi steuern: Tasten gedrückt halten">
+      <div class="hud-keys">
+        <span class="k" data-key="KeyQ">Q</span><span class="k" data-key="KeyW">W</span><span class="k" data-key="KeyE">E</span>
+        <span class="k" data-key="KeyA">A</span><span class="k" data-key="KeyS">S</span><span class="k" data-key="KeyD">D</span>
+      </div>
+      <div class="hud-text"><b id="hud-title">Steuern</b><span id="hud-speed">Tasten halten</span></div>
     </div>
-  </section>
+    <div class="pager"><span id="pager-n">1</span> / <span id="pager-total">13</span></div>
+  </footer>
+  <div class="progress"><i id="progress"></i></div>
+  <canvas id="sweep-line" width="1920" height="1080"></canvas>
+  <div id="toasts" class="toasts"></div>
+  <button id="estop" class="estop" title="Sofort anhalten (Esc)">STOPP</button>
+</div>
 
-</main>
-
-<button id="estop" class="estop" title="Sofort anhalten (Esc)">■ STOPP</button>
-<div class="pager"><span id="pager-n">1</span> / <span id="pager-total">13</span></div>
-<div id="toasts" class="toasts"></div>
-
+<script src="/static/vendor/gsap.min.js"></script>
 <script src="/static/mapview.js"></script>
 <script src="/static/robot3d.js"></script>
+<script src="/static/presenter-data/office-map.js"></script>
 <script src="/static/praesentation.js"></script>
 </body>
 </html>

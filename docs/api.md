@@ -2068,10 +2068,33 @@ that send the normal commands over `/ws` (`move`, `turn`, `goto`, `home`,
 `collision`, `interaction_start`, `follow`, `say`, `health_check`, ...), so
 the watchdog and all limits apply as usual. It uses no new endpoints.
 
+The look follows the team's slide deck (Siemens colours, lidar-sweep
+transitions between slides). Animations use GSAP 3.13 (free standard
+license), stored in `webapp/vendor/` because the robot network has no
+internet. `webapp/presenter-data/` holds the recorded office map and the
+office point cloud from the deck (title slide, 3D slide). The page is a
+1920 × 1080 stage that scales to any screen.
+
+- **Manual driving on every slide:** hold W/A/S/D/Q/E. The page sends
+  `drive` at 10 Hz while keys are held and one zero `drive` on release
+  (the dead man's switch catches anything lost). Default 0.2 m/s and
+  0.8 rad/s, with Shift 0.4 m/s and 1.5 rad/s, always clamped to the
+  server's `limits`. Releasing the window (blur, tab switch) stops.
+  The HUD at the bottom shows the pressed keys and the speed.
+- **Helping the localization (map slide):** the mode „Hier stehe ich“
+  sends `map_pose`: click on Robi's real position, drag for the heading.
+  When the localization is unsure, a banner offers exactly this. Mouse
+  wheel zooms, right-drag pans, right-click shows the whole map; a normal
+  click sends `goto`.
+- **3D slide:** switch between the recorded office („Aufnahme Büro“) and
+  the live blocks from the robot.
+
 | Key                              | Action                                         |
 | -------------------------------- | ---------------------------------------------- |
-| → · Space · PageDown · `n`       | next step or slide (clicker)                   |
-| ← · PageUp · `p`                 | back                                           |
+| W A S D · Q E (hold)             | drive forward/left/back/right, turn left/right |
+| Shift + drive key                | drive fast                                     |
+| → · ↓ · Space · PageDown · `n`   | next step or slide (clicker)                   |
+| ← · ↑ · PageUp · `p` · Backspace | back                                           |
 | Home / End                       | first / last slide                             |
 | Esc (or the „STOPP“ button)      | emergency stop: sends `stop` and `health_stop` |
 | `F`                              | full screen                                    |
