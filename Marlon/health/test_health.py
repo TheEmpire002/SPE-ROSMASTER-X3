@@ -1570,6 +1570,83 @@ async def case_lidar_gaps() -> None:
           str([e["text"] for e in s["timeline"]]))
 
 
+def _texts(a: "Setup") -> str:
+    return " | ".join(e["text"] for e in a.hb.status()["timeline"])
+
+
+async def case_unclear_answer_nudges() -> None:
+    print("An unclear sound from someone lying does not skip the nudge")
+    a = Setup("liegend", answers={config.HEALTH_QUESTION: ["äh"]})
+    a.hb.start(*sim.STANDARD_LOCATION)
+    await a.until_done()
+    s = a.hb.status()
+    check("noted the unclear answer", "Antwort unklar" in _texts(a), _texts(a))
+    check("nudged", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
+    check("no follow-up question first", config.HEALTH_QUESTION_HELP not in a.voice.said, str(a.voice.said))
+
+
+async def case_found_lying_nudged() -> None:
+    print("Found lying, but the frames from afar do not say lying: still nudges")
+    old = am.lying_over, am.floor, am.posture_over
+    am.lying_over = lambda history, fallback=None: am.sign("liegend", am.OK, None, "test")
+    am.floor = lambda person, points, fov: am.sign("boden", am.OK, None, "test")
+    am.posture_over = lambda history: "sitzt"
+    try:
+        a = Setup("liegend")
+        a.hb.start(*sim.STANDARD_LOCATION)
+        await a.until_done()
+        s = a.hb.status()
+        check("treated as lying", "wie liegend" in _texts(a), _texts(a))
+        # the faked upright posture changes the stillness threshold, so one
+        # nudge may already count as a reaction
+        check("nudged", len(s["stupser"]) >= 1, str(s["stupser"]))
+        check("did not call it unremarkable", pr.UNREMARKABLE not in [e["zustand"] for e in s["timeline"]])
+    finally:
+        am.lying_over, am.floor, am.posture_over = old
+
+
+def _lidar_gap_on_approach(a: "Setup", seconds: float) -> None:
+    """No scans for ``seconds`` from the moment it starts closing in."""
+    began: list[float] = []
+
+    def gap() -> bool:
+        if a.hb._state != pr.NUDGE:
+            return False
+        if not began:
+            began.append(time.monotonic())
+        return time.monotonic() - began[0] < seconds
+
+    a.lidar.gap = gap
+
+
+async def case_approach_lidar_dropout() -> None:
+    print("Lidar gone for seconds before closing in: waits and still nudges")
+    a = Setup("liegend")
+    _lidar_gap_on_approach(a, 5.0)
+    a.hb.start(*sim.STANDARD_LOCATION)
+    await a.until_done(90.0)
+    s = a.hb.status()
+    check("nudged", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
+    check("did not give up", "kein Lidar-Abstand" not in _texts(a), _texts(a))
+
+
+async def case_approach_retry() -> None:
+    print("A failed approach is tried again before getting help")
+    old = config.HEALTH_APPROACH_LIDAR_WAIT_S
+    config.HEALTH_APPROACH_LIDAR_WAIT_S = 1.0
+    try:
+        a = Setup("liegend")
+        _lidar_gap_on_approach(a, 2.5)
+        a.hb.start(*sim.STANDARD_LOCATION)
+        await a.until_done(90.0)
+        s = a.hb.status()
+        check("first approach failed", "kein Lidar-Abstand" in _texts(a), _texts(a))
+        check("tried again", "versucht es noch einmal" in _texts(a), _texts(a))
+        check("then nudged", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
+    finally:
+        config.HEALTH_APPROACH_LIDAR_WAIT_S = old
+
+
 async def run_all() -> None:
     await case_without_camera()
     await case_motionless()
@@ -1598,6 +1675,10 @@ async def run_all() -> None:
     await case_helper_on_the_way()
     await case_wheels_slip()
     await case_spot_standoff()
+    await case_unclear_answer_nudges()
+    await case_found_lying_nudged()
+    await case_approach_lidar_dropout()
+    await case_approach_retry()
 
 
 def main() -> None:

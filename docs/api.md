@@ -1849,6 +1849,24 @@ check started.
   from where the check started (someone reported it from there). The
   record has `helper` (`opfer`, `gefunden`, `gefolgt`).
 
+**Stays with the person it found (01.12.).** Robot test: it found someone,
+spoke to them, never nudged and drove away. Now:
+
+- Someone found lying or slumped is treated as lying, even when the frames of
+  the observation from afar do not vote for it (timeline „lag beim Finden --
+  wird wie liegend behandelt“). Before, such a person counted as „wohlauf“ and
+  it drove home.
+- An unclear answer from someone lying (noise, a mumble, neither „gut“ nor
+  „Hilfe“) counts as no answer: it drives up and nudges („Antwort unklar --
+  fährt zum Anstupsen hin“). Before, it went straight to the follow-up
+  question and then to getting help, without having been close.
+- Without a lidar scan the approach waits up to
+  `HEALTH_APPROACH_LIDAR_WAIT_S` (15 s, was 3 s) for it to come back.
+- A failed approach is tried `HEALTH_APPROACH_TRIES` (2) times in all: back
+  off, find the person again, close in again („versucht es noch einmal“).
+- When the approach runs out of time the timeline says why (drive guard
+  reason, free distance, way driven).
+
 **Helper search away from the person (01.12.).** Anyone in the same room
 would have noticed the person on the floor already, so the helper search no
 longer starts there. With a map the search points are at least

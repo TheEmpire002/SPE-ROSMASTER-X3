@@ -1437,3 +1437,10 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Why:** After finding the person the robot first looked around close by. That makes little sense: if someone else were in the same room, they would have noticed the person lying there. Help is more likely further away.
 - **Result:** New test: without a map the first look-around happens at the start point, not at the person; with a map no search point is closer than 5 m to the person. All healthbot tests and the map test pass.
 - **Open:** Try it on the robot. With a small map the fallback of 2.5 m may still keep it in the same room.
+
+### 01.12.2026 – Healthbot stays with the person it found and nudges (Marlon, with Claude)
+
+- **What:** A person found lying is now driven up to and nudged even when the observation from afar does not vote for "lying". An unclear answer from someone lying (noise, mumbling) counts as no answer and leads to the nudge instead of straight to getting help. Without lidar the approach waits up to 15 s (was 3 s), and a failed approach is tried a second time (back off, find the person again). When the approach runs out of time, the timeline notes the drive guard reason, the free distance and the way driven.
+- **Why:** Robot test: the robot recognised the person, spoke to them, did not drive close enough to nudge and then drove away. The robot was not reachable afterwards, so the record could not be read; the code had two paths to exactly this: (1) an unclear sound after the question or a "not lying" vote from afar skipped the approach entirely, (2) a short lidar dropout (3 s) or a failed approach ended in the helper search without a second try.
+- **Result:** New tests: unclear answer is nudged, a person found lying is nudged despite "not lying" votes, a 5 s lidar dropout before closing in still ends in a nudge, a failed approach is retried. All healthbot tests and the map test pass.
+- **Open:** Read the record of the test run once the robot is reachable, to see which path it really was. Try it on the robot.

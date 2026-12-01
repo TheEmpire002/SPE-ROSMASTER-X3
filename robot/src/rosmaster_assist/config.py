@@ -2177,6 +2177,13 @@ HEALTH_APPROACH_MAX_M = 4.0
 # any distance it stands and waits that long (robot test: one missing scan
 # ended the approach 0.7 m before the person, nobody was nudged)
 HEALTH_APPROACH_BLIND_S = 3.0
+# without any scan it stands and waits this long (s) for the lidar to come
+# back before the approach fails: usb dropouts on the x3 last several seconds
+HEALTH_APPROACH_LIDAR_WAIT_S = 15.0
+# a failed approach is tried this often in all before it gives up on nudging:
+# leaving a person it found to get help without having been close is worse
+# than a second try (robot test 01.12.: spoke to them, then drove away)
+HEALTH_APPROACH_TRIES = 2
 
 # Approach: within this distance (m) of the goal it counts as arrived.
 # Generous, because the reported spot is only approximate and the person

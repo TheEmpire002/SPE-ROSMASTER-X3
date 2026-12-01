@@ -956,7 +956,10 @@ class Healthbot:
                 self._note(f"Anfahrt startet nicht: {self._homing.last_reason or 'läuft schon eine Fahrt?'}")
             else:
                 self._note(f"Anfahrt: {self._homing.last_reason or 'beendet'}")
-            await self._face_target()
+            # stopped because it sees the person: turning to the spot could
+            # turn them out of the image
+            if self._homing.last_reason != "liegende Person in Sicht":
+                await self._face_target()
 
         # 2. overview
         self._note("sucht die Person", OVERVIEW)
@@ -967,6 +970,7 @@ class Healthbot:
             await self._send("warning", "Healthbot: Keine Person gefunden – bitte selbst nachsehen")
             await self._home()
             return
+        found_down = am.down(person)
         self._note(f"Person gefunden ({person['winkel']:+.0f}°), beobachtet {config.HEALTH_OBSERVE_S:.0f} s")
         history = await self._observe(config.HEALTH_OBSERVE_S)
         person = history[-1] if history else self._seen()
@@ -982,6 +986,12 @@ class Healthbot:
         # gets nudged (robot test: a slumped person was never nudged)
         position = (any(self._checks[n]["zustand"] == am.FLAGGED for n in ("liegend", "boden"))
                     or self._posture == "zusammengesackt")
+        if not position and found_down:
+            # found lying over several frames: a few frames from afar must not
+            # turn that into "wohlauf" (robot test 01.12.: spoke to them, then
+            # drove away without nudging)
+            self._note("lag beim Finden -- wird wie liegend behandelt")
+            position = True
 
         # 3. address
         self._note("spricht die Person an", ADDRESS)
@@ -1007,10 +1017,15 @@ class Healthbot:
             if wellbeing == "gut" and not position:
                 await self._responsive("Person sagt, es geht ihr gut")
                 return
-            # well but lying on the floor, or unclear: ask once more
-            await self._follow_up()
-            return
-        if not position:
+            if wellbeing == "gut" or not position:
+                # well but lying on the floor, or unclear from someone upright:
+                # ask once more
+                await self._follow_up()
+                return
+            # unclear sounds from someone lying count as no answer: noise or
+            # a mumble must not skip the nudge (robot test 01.12.)
+            self._note("Antwort unklar -- fährt zum Anstupsen hin")
+        elif not position:
             # whoever stands or sits is not nudged, even without an answer
             # (headphones, no interest, microphone misheard)
             self._note("liegt nicht -- Person scheint wohlauf", UNREMARKABLE)
@@ -1060,7 +1075,20 @@ class Healthbot:
         # say what is coming: a person lying there should not be startled by
         # a silent robot touching them
         await self._speak(config.HEALTH_NUDGE_ANNOUNCE)
-        if not await self._approach():
+        close = False
+        for attempt in range(1, config.HEALTH_APPROACH_TRIES + 1):
+            if attempt > 1:
+                # back off, find them again and try once more instead of
+                # leaving without having been close
+                self._note(f"versucht es noch einmal ({attempt}/{config.HEALTH_APPROACH_TRIES})")
+                await self._make_room()
+                if await self._search_person(down_only=False) is None:
+                    self._note("findet die Person nicht wieder")
+                    break
+            close = await self._approach()
+            if close:
+                break
+        if not close:
             self._note("kommt nicht nah genug heran -- kein Stupsen möglich")
             await self._make_room()
             return False
@@ -1139,8 +1167,8 @@ class Healthbot:
             else:
                 blind_since = blind_since if blind_since is not None else now
                 self._watchdog.stop()
-                if now - blind_since > config.HEALTH_APPROACH_BLIND_S:
-                    self._note("kein Lidar-Abstand zur Person")
+                if now - blind_since > config.HEALTH_APPROACH_LIDAR_WAIT_S:
+                    self._note(f"kein Lidar-Abstand zur Person seit {config.HEALTH_APPROACH_LIDAR_WAIT_S:.0f} s")
                     return False
                 await self._tick()
                 continue
@@ -1187,6 +1215,12 @@ class Healthbot:
                 still_since = None
             await self._tick()
         self._watchdog.stop()
+        # say why: the timeline is all there is to tell after a robot test
+        c = self._watchdog.last_check
+        free = getattr(c, "free_m", None)
+        self._note(f"nach {config.HEALTH_APPROACH_MAX_S:.0f} s nicht bei der Person (Fahrschutz: "
+                   f"{getattr(c, 'reason', None) or 'frei'}, Abstand "
+                   f"{'?' if free is None else f'{free:.2f} m'}, {self._travelled(start):.2f} m gefahren)")
         return False
 
     def _holds_close(self) -> bool:
