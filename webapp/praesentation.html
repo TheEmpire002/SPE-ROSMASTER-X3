@@ -309,14 +309,15 @@
           <p class="lead">Liegt jemand am Boden? Robi fährt hin, schaut genau hin, spricht die Person an, stupst sie sanft an und holt Hilfe, wenn keine Reaktion kommt.</p>
           <p class="fine">Prototyp, kein Medizinprodukt. Robi trifft keine medizinischen Entscheidungen, er alarmiert immer einen Menschen.</p>
           <div class="demo">
-            <button class="act" data-cmd='{"type":"health_check"}'>Check hier starten</button>
+            <button class="act" id="hb-start">Check hier starten</button>
             <button class="act ghost" data-cmd='{"type":"health_stop"}'>Abbrechen</button>
             <button class="act ghost" id="hb-sim" hidden>Person simulieren</button>
           </div>
           <div class="status-line" id="hb-status">Bereit</div>
+          <div class="hb-mini" id="hb-mini" hidden><button class="hb-mini-off" id="hb-mini-off" title="Karte ausblenden">×</button></div>
         </div>
         <div class="visual hb-visual">
-          <div class="frame hb-cam nomap" id="hb-cam">
+          <div class="frame hb-cam" id="hb-cam">
             <div class="hb-layer hb-camlayer" id="hb-camlayer">
               <img id="hb-img" alt="Kamera des Healthbots"><canvas id="hb-cv"></canvas>
               <div class="frame-empty" id="hb-empty" hidden>Kein Kamerabild</div>

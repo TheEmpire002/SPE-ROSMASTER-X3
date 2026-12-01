@@ -1180,7 +1180,7 @@ const director = (() => {
   ];
   const PER_SLIDE = {
     healthbot: [
-      ["G", "KeyG", false, "Check hier starten", () => quiet({ type: "health_check" }) && "Check gestartet"],
+      ["G", "KeyG", false, "Check hier starten", hb("start")],
       ["J", "KeyJ", false, "Person antwortet „Ja“", () => quiet({ type: "speech", text: "ja" }) && "Antwort „ja“ gesendet"],
       ["L", "KeyL", false, "Person simulieren (Mock)", () => { hooks.healthbot.simulate(); return "Simulation"; }],
       ["1–6", null, false, "Schritt anzeigen", null],
@@ -1189,7 +1189,8 @@ const director = (() => {
       ["7", "Digit7", false, "NOTFALL-Alarm an/aus", hb("alarm")],
       ["8", "Digit8", false, "Ergebnis „ansprechbar“", hb("ok")],
       ["0", "Digit0", false, "zurück zur Live-Anzeige", hb("live")],
-      ["K", "KeyK", false, "Karte ⇄ Kamera groß", hb("swap")],
+      ["K", "KeyK", false, "Karte ⇄ Kamera tauschen", hb("swap")],
+      ["⇧K", "KeyK", true, "Karte ganz aus / an", hb("map")],
       ["C", "KeyC", false, "Hauptkamera ⇄ Pose-Kamera", hb("camera")],
       ...[0, 1, 2, 3, 4, 5].map((i) => [null, `Digit${i + 1}`, false, null, hb(i)]),
       [null, "Period", false, null, hb("next")],
@@ -2733,6 +2734,8 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   // in these states robi looks around for someone, the main camera shows that best
   const SEARCH_STATES = ["anfahrt", "hilfe", "hilfe_suchen"];
   const MINIMAP_MIN_SPAN_M = 5;
+  const MAP_TILE_KEY = "presenter-hb-karte";
+  const TRAIL_POINTS = 400;
   // what robi says in a step, for the operator to replay by key
   const LINES = [
     "Ich fahre jetzt zu der Person.",
@@ -2883,6 +2886,8 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   let onSlide = false, mapSocket = null, hbMap = null, mapInfo = null, mapFitted = false;
   let mainCamera = null;
   let manual = null;  // the operator's choice { big, cam, key }, until the phase changes
+  let mapEnabled = localStorage.getItem(MAP_TILE_KEY) !== "aus";
+  let placed = "";
 
   function openMap() {
     if (mapSocket) return;
@@ -2932,11 +2937,32 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
     const auto = autoView();
     if (manual && manual.key !== auto.key) manual = null;
     const v = manual || auto;
-    return hbMap ? v : { ...v, big: "kamera" };
+    return hbMap && mapEnabled ? v : { ...v, big: "kamera" };
+  }
+
+  // the two layers move between the tiles; an img keeps its stream when moved
+  function place(v) {
+    const mapOn = !!hbMap && mapEnabled;
+    const key = mapOn ? v.big : "nur-kamera";
+    $("hb-mini").hidden = !mapOn;
+    if (key === placed) return;
+    placed = key;
+    const cam = $("hb-camlayer"), map = $("hb-maplayer");
+    const camBig = !mapOn || v.big !== "karte";
+    $("hb-cam").prepend(camBig ? cam : map);
+    $("hb-mini").prepend(camBig ? map : cam);
+    if (hasGsap) gsap.fromTo([cam, map], { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power1.out" });
+  }
+
+  function toggleMap() {
+    mapEnabled = !mapEnabled;
+    try { localStorage.setItem(MAP_TILE_KEY, mapEnabled ? "an" : "aus"); } catch { /* only this session then */ }
+    return mapEnabled ? "Karte an" : "Karte aus";
   }
 
   function swapView() {
     if (!hbMap) return "Keine Karte geladen";
+    if (!mapEnabled) return "Karte ist aus (Shift+K)";
     const v = view();
     manual = { ...v, big: v.big === "karte" ? "kamera" : "karte", key: autoView().key };
     return manual.big === "karte" ? "Groß: Karte" : "Groß: Kamera";
@@ -2948,9 +2974,23 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
     return manual.cam === "haupt" ? "Hauptkamera" : "Pose-Kamera mit KI";
   }
 
-  // a click on the small view brings it to the front
-  $("hb-maplayer").addEventListener("click", () => { if (!$("hb-cam").classList.contains("swap")) swapView(); });
-  $("hb-camlayer").addEventListener("click", () => { if ($("hb-cam").classList.contains("swap")) swapView(); });
+  // a click on the small tile brings it to the front, its x switches the map off
+  $("hb-mini").addEventListener("click", (e) => {
+    if (e.target.closest("#hb-mini-off")) { e.stopPropagation(); toggleMap(); return; }
+    swapView();
+  });
+
+  // with a map the check runs in the map frame: only then the helper search uses
+  // points far from the person, and the minimap can show the check
+  function startCheck(quiet) {
+    const k = live.state && live.state.karte;
+    if (k && k.pose && k.sicher) {
+      const message = { type: "health_check", x: Math.round(k.pose.x * 100) / 100, y: Math.round(k.pose.y * 100) / 100, rahmen: "karte" };
+      return send(message, quiet) ? "Check gestartet (mit Karte)" : "Nicht verbunden";
+    }
+    return send({ type: "health_check" }, quiet) ? "Check gestartet (ohne Karte)" : "Nicht verbunden";
+  }
+  $("hb-start").addEventListener("click", () => startCheck(false));
 
   function miniTarget(w, h) {
     const o = mapInfo || {};
@@ -2977,8 +3017,7 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   }
 
   function drawMini() {
-    $("hb-cam").classList.toggle("nomap", !hbMap);
-    if (!hbMap) return;
+    if (!hbMap || !mapEnabled) return;
     const { ctx, w, h } = mapSurface();
     if (!w || !h) return;
     ctx.clearRect(0, 0, w, h);
@@ -3019,14 +3058,41 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
       ctx.fillStyle = done ? C.petrol : "rgba(255,255,255,0.55)";
       ctx.fillRect(x - 4 * r, y - 4 * r, 8 * r, 8 * r);
     }
-    // helper search points, the current one bright
-    (hv.suchpunkte || []).forEach((p, i) => {
-      const [x, y] = P(p);
-      const now_ = i === hv.suchpunkt;
-      ctx.strokeStyle = now_ ? C.bright : "rgba(179,179,190,0.75)";
-      ctx.lineWidth = now_ ? 3 : 1.5;
-      ctx.beginPath(); ctx.arc(x, y, 9 * r, 0, Math.PI * 2); ctx.stroke();
-    });
+    // where robi has driven
+    const trail = (o.spur || []).slice(-TRAIL_POINTS);
+    if (trail.length > 1) {
+      ctx.strokeStyle = "rgba(0,230,220,0.45)";
+      ctx.lineWidth = big ? 2 : 1.5;
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      trail.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.stroke();
+    }
+    // the search path: from robi over the points still to come, numbered
+    const sp = hv.suchpunkte || [];
+    if (sp.length) {
+      const from = hv.suchpunkt ?? 0;
+      const ahead = sp.slice(from);
+      ctx.strokeStyle = "rgba(255,255,255,0.6)";
+      ctx.lineWidth = big ? 2 : 1.5;
+      ctx.setLineDash([5 * r + 2, 7 * r + 2]);
+      ctx.beginPath();
+      if (pose) ctx.moveTo(...P([pose.x, pose.y]));
+      ahead.forEach((p, i) => { const [x, y] = P(p); pose || i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = `600 ${big ? 15 : 11}px ${FONT}`;
+      ctx.textAlign = "left";
+      sp.forEach((p, i) => {
+        const [x, y] = P(p);
+        const now_ = i === hv.suchpunkt;
+        ctx.strokeStyle = now_ ? C.bright : i < from ? "rgba(0,153,153,0.8)" : "rgba(220,220,230,0.85)";
+        ctx.lineWidth = now_ ? 3 : 1.5;
+        ctx.beginPath(); ctx.arc(x, y, 9 * r, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = now_ ? C.bright : "rgba(220,220,230,0.85)";
+        ctx.fillText(String(i + 1), x + 11 * r, y - 9 * r);
+      });
+    }
     // planned route with flowing dashes
     if (route.aktiv && Array.isArray(route.weg) && route.weg.length > 1) {
       ctx.strokeStyle = C.bright;
@@ -3044,15 +3110,29 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
       ctx.fillStyle = C.cyan;
       ctx.beginPath(); ctx.arc(x, y, 6 * r, 0, Math.PI * 2); ctx.fill();
     }
-    // the person on the floor, pulsing
-    if (Array.isArray(hv.opfer)) {
-      const [x, y] = P(hv.opfer);
+    // the person on the floor, pulsing with a label; the reported spot until it is found
+    const victim = Array.isArray(hv.opfer) ? hv.opfer : Array.isArray(hv.ziel) ? hv.ziel : null;
+    if (victim) {
+      const [x, y] = P(victim);
       const pulse = (now / 900) % 1;
       ctx.strokeStyle = `rgba(255,38,64,${1 - pulse})`;
       ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(x, y, (8 + pulse * 22) * r, 0, Math.PI * 2); ctx.stroke();
       ctx.fillStyle = C.red;
       ctx.beginPath(); ctx.arc(x, y, 7 * r, 0, Math.PI * 2); ctx.fill();
+      const label = "Verletzte Person";
+      ctx.font = `600 ${big ? 17 : 12}px ${FONT}`;
+      const tw = ctx.measureText(label).width + (big ? 16 : 10);
+      const th = big ? 26 : 18;
+      const lx = clamp(x - tw / 2, 2, w - tw - 2), ly = Math.max(2, y - 14 * r - th - 4);
+      ctx.fillStyle = "rgba(255,38,64,0.92)";
+      ctx.fillRect(lx, ly, tw, th);
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, lx + tw / 2, ly + th / 2 + 1);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
     }
     if (pose) {
       const [x, y] = P([pose.x, pose.y]);
@@ -3125,6 +3205,8 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   // operator control: the display follows the keys instead of the robot
   function control(action) {
     if (action === "swap") return swapView();
+    if (action === "map") return toggleMap();
+    if (action === "start") return startCheck(true);
     if (action === "camera") return switchCamera();
     if (action === "say") {
       if (!puppet || puppet.idx < 0) return "Erst einen Schritt wählen";
@@ -3172,7 +3254,7 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
     },
     frame() {
       const v = view();
-      $("hb-cam").classList.toggle("swap", v.big === "karte");
+      place(v);
       showCamera();
       draw();
       drawMini();
