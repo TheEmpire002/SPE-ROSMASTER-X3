@@ -1179,6 +1179,12 @@ const director = (() => {
     }],
   ];
   const PER_SLIDE = {
+    sturz: [
+      ["U", "KeyU", false, "Sturz-Wache an / aus", () => hooks.sturz.arm()],
+      ["R", "KeyR", false, "Raum = wo Robi gerade steht", () => { hooks.sturz.roomHere().then(note); return "Setze Raum …"; }],
+      ["7", "Digit7", false, "Test-Sturz auslösen", () => { hooks.sturz.testFall().then(note); return "Löse aus …"; }],
+      ["8", "Digit8", false, "STURZ-Anzeige (ohne Fahrt)", () => hooks.sturz.showAlarm()],
+    ],
     healthbot: [
       ["G", "KeyG", false, "Check hier starten", hb("start")],
       ["J", "KeyJ", false, "Person antwortet „Ja“", () => quiet({ type: "speech", text: "ja" }) && "Antwort „ja“ gesendet"],
@@ -2725,7 +2731,219 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   });
 })();
 
-// --- 10: healthbot: steps, checks and the camera with the pose overlay ------------
+// --- 10: fall detection over wifi: curve, activity, room camera ------------------
+// the detector is a second pi with its own server; robi polls it (health/fall_link.py)
+// and the slide reads robi's /sturz/status, so it also works in the simulation
+(() => {
+  const ORDER = ["empty", "still", "walking", "movement", "sitting", "lying", "fall"];
+  const ALARM_SHOW_S = 4;  // then the healthbot slide takes over while robi drives
+  const HISTORY_S = 60;
+  const DRIVING = "Healthbot fährt hin";  // reaction text from fall_link.py
+  let status = null, onSlide = false, shownAlarm = null, alarmTimer = 0, camUrl;
+  const surface = canvas2d($("fd-chart"));
+  const statusPoll = poller(async () => {
+    status = await api("/sturz/status");
+    render();
+  }, 500);
+
+  $("fd-classes").innerHTML = ORDER.map((k) => `<div class="fd-class ${k}" data-k="${k}"><span></span><i><span></span></i><em></em></div>`).join("");
+
+  function render() {
+    if (!status) return;
+    const s = status;
+    $("fd-room").textContent = s.raum ? s.raum.name : "nicht festgelegt";
+    const arm = $("fd-arm");
+    arm.classList.toggle("on", !!s.aktiv);
+    arm.textContent = s.aktiv ? "Sturz-Wache ist an" : "Sturz-Wache an";
+    const line = $("fd-status");
+    line.classList.toggle("warn", !s.verbunden);
+    line.textContent = !s.url && !s.simulation ? "Keine Adresse der Sturzerkennung eingestellt"
+      : !s.verbunden ? `Sturzerkennung ${s.fehler || "nicht verbunden"}`
+      : s.warm === false ? "Sturzerkennung wärmt sich auf …"
+      : `${s.simulation ? "Simulation" : "Live"} · erkennt gerade: ${s.aktivitaet_text || "–"}`;
+    const conf = Number(s.konfidenz);
+    const hot = s.konfidenz != null && Number.isFinite(conf) && conf >= (Number(s.schwelle) || 0.6);
+    $("fd-conf").textContent = s.konfidenz != null && Number.isFinite(conf) ? `${Math.round(conf * 100)} %` : "–";
+    $("fd-conf").classList.toggle("hot", hot || !!s.alarm);
+    const labels = s.klassen_text || {};
+    for (const row of $("fd-classes").children) {
+      const k = row.dataset.k, p = Number((s.klassen || {})[k]) || 0;
+      row.children[0].textContent = labels[k] || k;
+      row.querySelector("i span").style.width = `${Math.round(p * 100)}%`;
+      row.children[2].textContent = `${Math.round(p * 100)} %`;
+      row.classList.toggle("now", k === s.aktivitaet);
+    }
+    showCamera(s.kamera_url);
+    const last = (s.ereignisse || [])[0];
+    if (s.alarm && last && last.id !== shownAlarm) {
+      shownAlarm = last.id;
+      alarm(last);
+    }
+  }
+
+  function showCamera(url) {
+    if (url === camUrl) return;
+    camUrl = url;
+    const img = $("fd-img");
+    $("fd-empty").hidden = !!url;
+    $("fd-empty").textContent = status && status.simulation ? "Raumkamera gibt es nur mit der echten Sturzerkennung" : "Keine Raumkamera";
+    img.hidden = !url;
+    if (url) img.src = url; else img.removeAttribute("src");
+  }
+  $("fd-img").addEventListener("error", () => {
+    if (!camUrl) return;
+    $("fd-img").hidden = true;
+    $("fd-empty").hidden = false;
+    $("fd-empty").textContent = "Raumkamera nicht erreichbar";
+  });
+
+  function alarm(event) {
+    const driving = event.reaktion === DRIVING;
+    const room = status && status.raum ? status.raum.name : "Raum";
+    $("fd-alarm-text").textContent = driving ? `${room}: Robi fährt hin und schaut nach.`
+      : event.reaktion === "Wache aus" ? "Sturz-Wache ist aus, Robi bleibt stehen." : event.reaktion;
+    const el = $("fd-alarm");
+    el.hidden = false;
+    if (hasGsap) gsap.fromTo("#fd-alarm div", { scale: 2.2, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.7, ease: "expo.out" });
+    clearTimeout(alarmTimer);
+    alarmTimer = setTimeout(() => {
+      el.hidden = true;
+      // robi is on its way: the healthbot slide shows the drive and the check
+      const next = slides.findIndex((sl) => sl.dataset.id === "healthbot");
+      if (driving && onSlide && event.id !== "regie" && next >= 0) go(next);
+    }, ALARM_SHOW_S * 1000);
+  }
+
+  function draw() {
+    const { ctx, w, h } = surface();
+    ctx.clearRect(0, 0, w, h);
+    const pad = { l: 16, r: 16, t: 78, b: 16 };
+    const gw = w - pad.l - pad.r, gh = h - pad.t - pad.b;
+    const X = (t) => pad.l + gw * (1 + t / HISTORY_S), Y = (v) => pad.t + gh * (1 - clamp(v, 0, 1));
+    const thr = status && status.schwelle != null && Number.isFinite(Number(status.schwelle)) ? Number(status.schwelle) : 0.6;
+    ctx.strokeStyle = "rgba(255,38,64,0.7)";
+    ctx.setLineDash([8, 6]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, Y(thr));
+    ctx.lineTo(w - pad.r, Y(thr));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(255,38,64,0.85)";
+    ctx.font = `600 13px ${FONT}`;
+    ctx.textAlign = "right";
+    ctx.fillText(`Alarm ab ${Math.round(thr * 100)} %`, w - pad.r, Y(thr) - 6);
+    const pts = (status && status.verlauf) || [];
+    if (pts.length < 2) return;
+    const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + gh);
+    grad.addColorStop(0, "rgba(255,38,64,0.35)");
+    grad.addColorStop(clamp(1 - thr, 0, 1), "rgba(0,193,182,0.25)");
+    grad.addColorStop(1, "rgba(0,193,182,0.02)");
+    const path = () => {
+      ctx.beginPath();
+      pts.forEach(([t, v], i) => (i ? ctx.lineTo(X(t), Y(v)) : ctx.moveTo(X(t), Y(v))));
+    };
+    path();
+    ctx.lineTo(X(pts[pts.length - 1][0]), pad.t + gh);
+    ctx.lineTo(X(pts[0][0]), pad.t + gh);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+    path();
+    ctx.strokeStyle = C.bright;
+    ctx.lineWidth = 2.5;
+    ctx.shadowColor = C.bright;
+    ctx.shadowBlur = 10;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  function arm(on) {
+    const want = on === undefined ? !(status && status.aktiv) : on;
+    if (want && status && !status.raum) {
+      toast("Erst den überwachten Raum festlegen", "warning");
+      return "Kein Raum festgelegt (R)";
+    }
+    return send({ type: "sturz_wache", an: want }, true) ? (want ? "Sturz-Wache an" : "Sturz-Wache aus") : "Nicht verbunden";
+  }
+
+  async function testFall() {
+    try {
+      await api("/sturz/test", { method: "POST" });
+      return "Test-Sturz ausgelöst";
+    } catch (err) {
+      toast(`Test-Sturz: ${err.message}`, "warning");
+      return `Test-Sturz: ${err.message}`;
+    }
+  }
+
+  async function roomHere() {
+    try {
+      status = await api("/sturz/raum/hier", { json: {} });
+      render();
+      return `Raum gesetzt: ${status.raum.name} (${fmt(status.raum.x)} / ${fmt(status.raum.y)} m)`;
+    } catch (err) {
+      return `Raum: ${err.message}`;
+    }
+  }
+
+  $("fd-arm").addEventListener("click", () => arm());
+  $("fd-test").addEventListener("click", testFall);
+
+  // setup, set once before the talk; fields are filled from the server when opened
+  $("fd-setup").addEventListener("toggle", () => {
+    if (!$("fd-setup").open || !status) return;
+    $("fd-url").value = status.url || "";
+    $("fd-name").value = status.raum ? status.raum.name : "";
+    $("fd-x").value = status.raum ? status.raum.x : "";
+    $("fd-y").value = status.raum ? status.raum.y : "";
+  });
+  $("fd-here").addEventListener("click", async () => {
+    try {
+      status = await api("/sturz/raum/hier", { json: { name: $("fd-name").value.trim() } });
+      $("fd-x").value = status.raum.x;
+      $("fd-y").value = status.raum.y;
+      render();
+      toast(`Raum gesetzt: ${status.raum.name}`, "info");
+    } catch (err) {
+      toast(`Raum: ${err.message}`, "warning");
+    }
+  });
+  $("fd-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const num = (id) => Number(String($(id).value).replace(",", "."));
+    const hasPoint = $("fd-x").value !== "" && $("fd-y").value !== "";
+    const json = { url: $("fd-url").value.trim() || null };
+    if (hasPoint) json.raum = { name: $("fd-name").value.trim(), x: num("fd-x"), y: num("fd-y") };
+    try {
+      status = await api("/sturz/einstellungen", { json });
+      render();
+      toast("Sturzerkennung eingerichtet", "info");
+    } catch (err) {
+      toast(`Einrichten: ${err.message}`, "warning");
+    }
+  });
+
+  hooks.sturz = {
+    enter() { onSlide = true; camUrl = undefined; statusPoll.start(); },
+    leave() {
+      onSlide = false;
+      statusPoll.stop();
+      clearTimeout(alarmTimer);
+      $("fd-alarm").hidden = true;
+      $("fd-img").removeAttribute("src");
+      camUrl = undefined;
+    },
+    frame: draw,
+    arm,
+    testFall,
+    roomHere,
+    // operator: show the big alarm without a real fall, robi stays put
+    showAlarm() { alarm({ id: "regie", reaktion: DRIVING }); return "Sturz-Anzeige"; },
+  };
+})();
+
+// --- 11: healthbot: steps, checks and the camera with the pose overlay ------------
 (() => {
   const order = ["anfahrt", "gesamtbild", "ansprechen", "anstupsen", "nachfrage", "hilfe"];
   const alias = { hilfe_suchen: "hilfe", hinfuehren: "hilfe" };
@@ -3277,7 +3495,7 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   hooks.healthbot.simulate = simulatePerson;
 })();
 
-// --- 11: telegram --------------------------------------------------------------------
+// --- 12: telegram --------------------------------------------------------------------
 (() => {
   $("tg-send").addEventListener("click", async (e) => {
     const button = e.currentTarget;
@@ -3305,7 +3523,7 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   });
 })();
 
-// --- 12: thanks: robot with sparkles ------------------------------------------------
+// --- 13: thanks: robot with sparkles ------------------------------------------------
 (() => {
   let stage = null, cloud = null, t = 0;
   const N = 260;

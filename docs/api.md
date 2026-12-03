@@ -190,6 +190,7 @@ Right after connecting, the robot sends on its own, in this order:
 | `health_check` | `x`, `y` (m in the odometry frame like homing; optional: both or neither); `rahmen` optional: `"odom"` (default) or `"karte"` (new 23.11.: x/y in the map frame, needs a confident map pose; drives by map and only checks a person within `HEALTH_AREA_RADIUS_M` of the point) | Healthbot check (new 05.11., see "Healthbot" under HTTP): drive to the spot, look at the person, address them, nudge them if they do not answer, call for help. Without `x`/`y` it checks a person near the robot. **Drives and nudges, only on the floor.** Cancels homing, autonomous driving, interaction and precise drive commands. Any drive input ≠ 0, `stop`, `move`/`turn`, `explore`, `home`, `interaction_start` or a voice „Robi stopp“ cancels it. | `alert` to all; otherwise `alert` (warning) with reason |
 | `health_stop` | – | Cancel the check, stop alarm music, stop. | none |
 | `health_wache` | `an` (bool) | Watch: look out for a lying person on its own and then start a check. Does not drive off as long as nobody is seen. | none; `alert` (warning) if not possible |
+| `sturz_wache` | `an` (bool) | Fall watch (new 03.12., see "Fall detection (wifi CSI)" under HTTP): on a new alarm of the fall detection pi the healthbot drives into the set room (map point) and checks. Needs a room. Off after every server start. | `alert` (info) to all; `alert` (warning) without a room |
 | `beep`              | `ms` (int, default 100)                                                                                         | Buzzer.                                                                                                                                                                                                                                                                                           | none                                                                                                                                                           |
 | `vitals`            | `bpm` (number/null), `motion` (bool/null)                                                                       | Readings from the ESP32, relayed to all.                                                                                                                                                                                                                                                          | `vitals` to all                                                                                                                                                |
 | `box`               | `action`: `"open"` / `"close"`                                                                                  | Not built yet.                                                                                                                                                                                                                                                                                    | `alert` „Box ist noch nicht angebaut“ (box not attached yet)                                                                                                   |
@@ -285,6 +286,7 @@ it only turns.
 | `stimme`               | voice output: `verfuegbar` (sound comes out), `spricht` (speaking a sentence right now), `text` (last sentence spoken, or `null`). See "Voice in detail". Missing on older servers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `sprache`              | speech commands: `verfuegbar` (microphone and model ready), `geweckt` (awake: „Robi“ was just said on its own, the next sentence needs no name), `gehoert` (last sentence understood, or `null`), `befehl` (recognized command, for a few seconds, otherwise `null`), `pause` (why the microphone is deliberately closed right now, e.g. „Mapping läuft“; then `verfuegbar` is `false`, otherwise `null`). See "Speech commands in detail". Missing on older servers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `healthbot` | Healthbot short form (new 05.11.): `aktiv`, `zustand` (state: `bereit`, `anfahrt`, `gesamtbild`, `ansprechen`, `anstupsen`, `nachfrage`, `hilfe`, `hilfe_suchen`, `hinfuehren`, `ansprechbar`, `unauffaellig`, `keine_person`, `abgebrochen`), `schritt` (current step as text), `alarm`, `wache` (watch on). Everything else in `GET /healthbot/status`. Missing on older servers. |
+| `sturz`                | Fall detection link (new 03.12.), always present: `aktiv` (fall watch on), `verbunden` (detector answers), `raum` (name or null), `alarm` (detector has a latched alarm), `konfidenz` (current fall probability 0–1), `aktivitaet` (detector class: `empty`/`still`/`walking`/`movement`/`sitting`/`lying`/`fall`), `letzter` (`{id, zeit, reaktion}` of the last alarm or null). Details under `GET /sturz/status`. |
 | `kamera_neigung`       | Tilt servo of the person camera (new 18.11.), only present when `CAMERA_TILT_ENABLED`: `verfuegbar`, `winkel` (current tilt, degrees, + = up), `ziel` (where it is moving to), `auto`, `min`/`max` (range), `verfolgt` (auto is keeping a person in the frame right now).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `karte`                | Only present when a map exists (new 04.11.): `name` (saved map, `null` for the live map during mapping), `live`, `pose` (pose **in the map frame**, not to be confused with `pose` above in the odometry frame; `null` while unknown), `sicher` (confident; `goto` only works then), `text`, `fahrt` (running or last map-based drive: `art` (kind) `"heim"` (home) / `"ziel"` (goal) / `"zurueck"` (way back, new 05.11.), `ziel` (goal), `rest_m` (remaining distance), `grund` (reason), `wartet` (new 05.11.: „wartet auf Ortung“ while it stands and searches for its pose, otherwise `null`), `vermutet` (new 05.11.: `true` while it follows a guessed path through the unknown, see "Guessed paths")). New 05.11.: `kartieren` (always-on mapping: `aktiv`, `zustand` `"integriert"` (writing) / `"bestaetigt"` (confirming the pose) / `"eingefroren"` (frozen, the map does not change) / `"pausiert"` (paused) / `"start"` (no map yet, founding one at standstill) / `"aus"` (off), `grund` (German reason); `null` when switched off), `mission` (anchor `[x, y, radians]` or `null`), `spur_m` (trail length in m since the mission start, else in total). See "Using the map" under Mapping. |
 
@@ -374,13 +376,16 @@ avoids everything the lidar sees. Values in `config.py` (`EXPLORE_*`):
 - **Stuck detection:** if it is commanded to drive but the board reports
   hardly any speed, or the lidar picture all around does not change over
   `EXPLORE_STUCK_S` (1.5 s), it unsticks itself the same way.
-- **Depth camera (since 04.11.):** during every autonomous drive the depth
-  channel of the Orbbec Astra runs as well. Anything standing between 4 and
+- **Depth camera (since 04.11.):** while exploring, mapping and (since
+  01.12., `NAV_USE_DEPTH`) on every drive to a goal or home, including the
+  healthbot's drives, the depth channel of the Orbbec Astra runs as well
+  (following and interaction still drive on the lidar and the drive guard). Anything standing between 4 and
   40 cm above the floor (chair legs, table edges, boxes below the lidar
   plane) becomes obstacle points. The Astra only measures from ~0.6 m.
   Therefore an **obstacle memory** remembers the points and updates them
   with the robot's own motion until it has passed (`DEPTH_MEMORY_S`, 30 s).
-  Avoidance, mapping drive and drive guard see them like lidar points.
+  Avoidance, mapping drive, the detour and path follower of drives to a
+  goal or home, and the drive guard see them like lidar points.
   Without the camera or in the simulation, only this addition is missing.
 - **Progress watch (since 04.11., both modes):** every 0.5 s it compares
   the motion the watchdog sent to the motors over the last ~2 s with the
@@ -389,6 +394,14 @@ avoids everything the lidar sees. Values in `config.py` (`EXPLORE_*`):
   obstacle** at that spot (expires after `PROGRESS_PHANTOM_S`, 30 s) and
   unsticks itself away from the obstacle. If the surroundings are ambiguous
   for matching (long corridor), it makes no judgment.
+- **Stuck on a drive to a goal or home (since 01.12.):** the same progress
+  watch runs there. After `NAV_STUCK_VERDICTS` (2) verdicts in a row, about
+  4 s without progress, it places the phantom, backs off ~30 cm
+  (`NAV_UNSTICK_S`, `NAV_UNSTICK_SPEED`) diagonally to the side where there
+  is room, alternating sides, and tries another way: by map it marks the
+  spot as blocked and plans around it, without a map the detour picks
+  another direction; if the detour then finds no way it moves aside again.
+  After `NAV_STUCK_MAX_TRIES` (6) tries the drive ends with „festgefahren“.
 - Only after `EXPLORE_UNSTICK_MAX` (3) consecutive failed unstick attempts
   does the drive end with „festgefahren“ (stuck). During mapping the
   attempts are reset when none was needed for `PROGRESS_RECOVERED_S` (15 s).
@@ -1956,6 +1969,48 @@ position (single outlier frames do not count), mean of the three most mobile
 points, against `HEALTH_MOTIONLESS_PX` (10 px). The threshold scales with the
 size of the person in the image (`HEALTH_MOTIONLESS_REF_DIAG_PX`). The watch tolerates
 the person being lost for up to `HEALTH_AUTO_GAP_S`.
+
+### Fall detection (wifi CSI)
+
+A second Raspberry Pi with an ESP32-C5 detects falls from how the wifi signal
+passes through one room (channel state information); it runs its own HTTP
+server (port 8080, `GET /api/v1/fall`, see the API_DOKU of that project).
+The robot polls it every `FALL_LINK_POLL_S` (0.5 s, `health/fall_link.py`).
+There is one detector, so there is one room: a point on the main map set by
+hand in advance.
+
+On a **new** alarm (`active_alert.id` not seen before):
+
+- fall watch on and room set: the healthbot check starts at the room point
+  like `health_check` with `rahmen: "karte"` (source `"sturz"`), the alarm is
+  acknowledged at the detector (`POST /api/v1/fall/acknowledge`, `by`
+  `FALL_LINK_BY`) and an `alert` (emergency) goes to all;
+- the check does not start (no map, pose unknown, healthbot busy …):
+  `alert` (warning) with the reason, no acknowledgement; it is tried again
+  quietly every `FALL_LINK_RETRY_S` (3 s) as long as the detector still
+  reports the alarm, so a fall during another check is not lost;
+- fall watch off: `alert` (warning), the robot stays put.
+
+An alarm already latched at the first answer of the detector, or before the
+watch was switched on, is ignored: it is not a reason to drive off (the
+`alert` on switching the watch on says so). The watch
+is off after every server start. A detector that does not answer is shown as
+`verbunden: false` and polled again; the robot does not care otherwise.
+
+With `--mock` and no address the link simulates quiet values; `POST
+/sturz/test` then simulates a fall (latched `FALL_LINK_SIM_LATCH_S`).
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| GET | `/sturz/status` | – | `url`, `kamera_url` (MJPEG stream of the detector's room camera or null), `simulation`, `verbunden`, `fehler`, `aktiv`, `raum` (`{name, x, y}` map frame or null), `konfidenz`, `schwelle`, `aktivitaet`, `aktivitaet_text` (German), `klassen` (probability per class), `klassen_text` (German labels), `warm`, `alarm` (the detector's `active_alert` or null), `verlauf` (`[[seconds ago (negative), confidence], …]`, last `FALL_LINK_HISTORY_S`), `ereignisse` (last alarms, newest first: `id`, `zeit` (unix s), `konfidenz`, `test`, `reaktion`) |
+| POST | `/sturz/einstellungen` | `{"url": "http://10.42.0.80:8080" \| null, "raum": {"name", "x", "y"} \| null}`, both optional | status as above; 400 `{"fehler"}` if malformed. Kept in `FALL_LINK_STATE_PATH` (`~/.rosmaster/sturz.json`) |
+| POST | `/sturz/raum/hier` | `{"name": "Küche"}` (optional) | room point = current map pose; 409 if the pose is not confident |
+| POST | `/sturz/test` | – | triggers a test alarm at the detector (`POST /api/v1/fall/test-alert`) or in the simulation; 409 `{"fehler"}` if unreachable |
+
+The presentation (`/praesentation`, slide "Sturzerkennung") shows the curve,
+the classes and the room camera, has the fall watch switch, a test fall and a
+collapsed setup form; after an alarm that sends the robot it switches to the
+healthbot slide.
 
 ### Condition detection (live view on `/healthbot`)
 

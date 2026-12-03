@@ -33,6 +33,7 @@ from rosmaster_assist.interaction import behavior as vh  # noqa: E402
 from rosmaster_assist.navigation import avoidance as aw  # noqa: E402
 from rosmaster_assist.navigation import homing as hm  # noqa: E402
 from rosmaster_assist.navigation.explorer import free_in_direction  # noqa: E402
+from rosmaster_assist.navigation.obstacle_memory import ObstacleMemory  # noqa: E402
 from rosmaster_assist.sensors.lidar import Scan  # noqa: E402
 
 random.seed(3)
@@ -59,6 +60,8 @@ class World:
         self.x, self.y, self.theta = x, y, theta
         self.v_actual = (0.0, 0.0, 0.0)
         self.tilted = False
+        # boxes (x0, x1, y0, y1) below the lidar plane: they stop the robot but are not in the scan
+        self.invisible = []
 
     def ray(self, direction):
         dx, dy = math.cos(direction), math.sin(direction)
@@ -108,10 +111,15 @@ class World:
             self.v_actual = (0.0, 0.0, 0.0)
             return
         vx, vy, om = command.vx, command.vy, command.omega
-        self.v_actual = (vx, vy, om)
         c, s = math.cos(self.theta), math.sin(self.theta)
-        self.x += (vx * c - vy * s) * dt
-        self.y += (vx * s + vy * c) * dt
+        nx, ny = self.x + (vx * c - vy * s) * dt, self.y + (vx * s + vy * c) * dt
+        if any(x0 - ROBOT_R < nx < x1 + ROBOT_R and y0 - ROBOT_R < ny < y1 + ROBOT_R
+               for x0, x1, y0, y1 in self.invisible):
+            # pushes against something low: the wheels spin, nothing moves
+            self.v_actual = (0.0, 0.0, 0.0)
+            return
+        self.v_actual = (vx, vy, om)
+        self.x, self.y = nx, ny
         self.theta += om * dt
 
     def distance(self, without_circles=()):
@@ -352,8 +360,12 @@ class HomeWatchdog:
     def stop(self):
         self.command = None
 
+    @property
+    def current_command(self):
+        return self.command or hm.DriveCommand(0.0, 0.0, 0.0)
 
-def homing_drive(world, event=None):
+
+def homing_drive(world, event=None, memory=False):
     """``Homing._drive`` with a simulated clock. Returns (reason, commands, smallest distance)."""
     clock = [0.0]
     wd = HomeWatchdog()
@@ -372,9 +384,12 @@ def homing_drive(world, event=None):
     hm.time = types.SimpleNamespace(monotonic=lambda: clock[0])
     try:
         h = hm.Homing(wd, HomeOdometry(world), HomeLocalizer(world, clock))
+        if memory:
+            h.obstacles = ObstacleMemory(None, lambda: ("rad", (world.x, world.y, world.theta)))
         asyncio.run(h._drive())
     finally:
         hm.asyncio, hm.time = old_asyncio, old_time
+    homing_drive.last = h
     return h.last_reason, wd.commands, smallest[0]
 
 
@@ -401,6 +416,23 @@ reason, commands, smallest = homing_drive(world)
 check("homing/dead end: stops with a message", reason is not None and "noch" in reason
        and ("Hindernis" in reason or "kein Weg" in reason), reason)
 check("homing/dead end: touches nothing", smallest > ROBOT_R, f"{smallest:.2f} m")
+
+# robot test 01.12.: something low the lidar does not see stands between robot
+# and start; it pushes against it, notices that it does not get on, remembers
+# the spot and gets past on another way
+world = World(x=3.0, y=0.0)
+world.invisible = [(1.4, 1.6, -0.3, 0.3)]
+reason, commands, _ = homing_drive(world, memory=True)
+h = homing_drive.last
+check("homing/invisible: notices it is stuck", h._stuck_tries >= 1, str(h._stuck_tries))
+check("homing/invisible: gets home another way", reason is not None and reason.startswith("angekommen"), reason)
+
+# walled in by something invisible: it gives up after NAV_STUCK_MAX_TRIES with a reason
+world = World(x=3.0, y=0.0)
+world.invisible = [(2.5, 2.6, -1.0, 1.0), (2.5, 3.6, 0.6, 0.7), (2.5, 3.6, -0.7, -0.6), (3.5, 3.6, -1.0, 1.0)]
+reason, commands, _ = homing_drive(world, memory=True)
+check("homing/invisible pen: gives up with a reason", reason is not None
+      and (reason.startswith("festgefahren") or reason.startswith("kein Weg")), reason)
 
 print()
 print("all cases pass" if not error else f"{error} error(s)")

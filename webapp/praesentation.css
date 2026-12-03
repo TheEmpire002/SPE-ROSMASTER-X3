@@ -427,6 +427,36 @@ canvas.full { z-index: 0; left: 560px; width: auto; right: 0; -webkit-mask-image
 .alarm small { font-size: 32px; color: #fff; }
 @keyframes alarm { 50% { background: radial-gradient(circle, rgba(255, 38, 64, 0.15), rgba(0, 0, 40, 0.92)); } }
 
+/* --- fall detection --- */
+/* room camera of the detector on top, confidence curve and activity bars below */
+.fd-visual { display: flex; flex-direction: column; gap: 22px; }
+.frame.fd-cam { position: relative; inset: auto; flex: 1 1 auto; min-height: 0; }
+.fd-room { margin-top: 26px; display: flex; flex-direction: column; gap: 4px; }
+.fd-room small { font-size: 16px; color: var(--grey-2); text-transform: uppercase; letter-spacing: 0.08em; }
+.fd-room b { font-size: 30px; color: var(--bright); }
+.fd-data { flex: none; height: 300px; display: grid; grid-template-columns: 1.5fr 1fr; gap: 22px; }
+.fd-chart { position: relative; border: 1px solid var(--line); border-radius: 8px; background: rgba(0, 0, 30, 0.6); }
+.fd-chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.fd-now { position: absolute; left: 16px; top: 12px; display: flex; flex-direction: column; }
+.fd-now small { font-size: 14px; color: var(--grey); }
+.fd-now b { font-size: 40px; font-variant-numeric: tabular-nums; }
+.fd-now b.hot { color: var(--red); text-shadow: 0 0 20px var(--red); }
+.fd-classes { display: flex; flex-direction: column; justify-content: space-between; padding: 6px 0; }
+.fd-class { display: grid; grid-template-columns: 110px 1fr 54px; align-items: center; gap: 10px; font-size: 17px; color: var(--grey); }
+.fd-class i { display: block; height: 14px; border-radius: 7px; background: rgba(255, 255, 255, 0.06); overflow: hidden; }
+.fd-class i span { display: block; height: 100%; width: 0; border-radius: 7px; background: var(--petrol); transition: width 0.4s; }
+.fd-class em { font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
+.fd-class.now { color: #fff; }
+.fd-class.now i span { background: var(--bright); box-shadow: 0 0 12px var(--bright); }
+.fd-setup { margin-top: auto; font-size: 16px; color: var(--grey); }
+.fd-setup summary { cursor: pointer; color: var(--grey-2); width: max-content; }
+.fd-setup form { display: grid; gap: 10px; margin-top: 12px; }
+.fd-setup label { display: grid; gap: 4px; }
+.fd-setup input { font: inherit; color: #fff; background: rgba(0, 0, 30, 0.7); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; }
+.fd-xy { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
+.fd-setup .act { padding: 8px 16px; font-size: 16px; }
+.fd-class.fall.now i span { background: var(--red); box-shadow: 0 0 12px var(--red); }
+
 /* --- telegram phone --- */
 .phone {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);

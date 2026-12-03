@@ -300,11 +300,51 @@
       </div>
     </section>
 
-    <!-- 10: healthbot -->
+    <!-- 10: fall detection over wifi (second pi with an esp32) -->
+    <section class="slide" data-id="sturz" data-transition="wave" data-chapter="Helfen" data-sweep="70% 50%">
+      <div class="split wide-visual">
+        <div class="copy">
+          <div class="kicker">10 · Sturzerkennung</div>
+          <h2 class="split-words">Merkt, wenn jemand stürzt</h2>
+          <p class="lead">Ein ESP32 misst, wie das WLAN-Signal durch den Raum läuft (CSI). Stürzt jemand, ändert sich das Muster, ganz ohne Kamera am Körper. Ein zweiter Raspberry Pi erkennt das und gibt Robi Bescheid: Robi fährt in den Raum und schaut nach.</p>
+          <div class="fd-room"><small>Überwachter Raum</small><b id="fd-room">nicht festgelegt</b></div>
+          <div class="demo">
+            <button class="act" id="fd-arm">Sturz-Wache an</button>
+            <button class="act ghost" id="fd-test">Test-Sturz auslösen</button>
+          </div>
+          <div class="status-line" id="fd-status">Verbinde mit der Sturzerkennung …</div>
+          <details class="fd-setup" id="fd-setup">
+            <summary>Einrichten</summary>
+            <form id="fd-form">
+              <label>Adresse der Sturzerkennung<input id="fd-url" placeholder="http://10.42.0.80:8080 (leer = aus)" autocomplete="off"></label>
+              <label>Name des Raums<input id="fd-name" maxlength="40" placeholder="z. B. Küche" autocomplete="off"></label>
+              <div class="fd-xy"><label>x (m)<input id="fd-x" inputmode="decimal"></label><label>y (m)<input id="fd-y" inputmode="decimal"></label>
+                <button class="act ghost" type="button" id="fd-here" title="Punkt = wo Robi gerade auf der Karte steht">Raum = hier</button></div>
+              <button class="act" type="submit">Speichern</button>
+            </form>
+          </details>
+        </div>
+        <div class="visual fd-visual">
+          <div class="frame fd-cam" id="fd-cam">
+            <img id="fd-img" alt="" hidden>
+            <div class="frame-empty" id="fd-empty">Keine Raumkamera</div>
+            <div class="cv-tag" id="fd-tag">Raumkamera</div>
+            <div class="scanline"></div>
+          </div>
+          <div class="fd-data">
+            <div class="fd-chart"><canvas id="fd-chart"></canvas><div class="fd-now"><small>Sturz-Wahrscheinlichkeit</small><b id="fd-conf">–</b></div></div>
+            <div class="fd-classes" id="fd-classes"></div>
+          </div>
+        </div>
+      </div>
+      <div class="alarm" id="fd-alarm" hidden><div>STURZ</div><small id="fd-alarm-text">Robi fährt hin und schaut nach.</small></div>
+    </section>
+
+    <!-- 11: healthbot -->
     <section class="slide" data-id="healthbot" data-transition="pulse" data-chapter="Helfen" data-sweep="70% 50%">
       <div class="split wide-visual">
         <div class="copy">
-          <div class="kicker">10 · Healthbot</div>
+          <div class="kicker">11 · Healthbot</div>
           <h2 class="split-words">Hilft, wenn jemand Hilfe braucht</h2>
           <p class="lead">Liegt jemand am Boden? Robi fährt hin, schaut genau hin, spricht die Person an, stupst sie sanft an und holt Hilfe, wenn keine Reaktion kommt.</p>
           <p class="fine">Prototyp, kein Medizinprodukt. Robi trifft keine medizinischen Entscheidungen, er alarmiert immer einen Menschen.</p>
@@ -341,11 +381,11 @@
       <div class="alarm" id="hb-alarm" hidden><div>NOTFALL</div><small id="hb-alarm-text">Eine Person reagiert nicht.</small></div>
     </section>
 
-    <!-- 11: telegram -->
+    <!-- 12: telegram -->
     <section class="slide" data-id="telegram" data-transition="circuit" data-chapter="Helfen" data-sweep="72% 50%">
       <div class="split">
         <div class="copy">
-          <div class="kicker">11 · Benachrichtigung</div>
+          <div class="kicker">12 · Benachrichtigung</div>
           <h2 class="split-words">Meldet sich aufs Handy</h2>
           <p class="lead">Im Notfall, oder auf Wunsch, schickt Robi eine Nachricht per Telegram. So erfährt jemand davon, auch wenn niemand im Raum ist.</p>
           <div class="demo"><button class="act" id="tg-send">Grüße aus der Präsentation senden</button></div>
@@ -364,7 +404,7 @@
       </div>
     </section>
 
-    <!-- 12: thanks -->
+    <!-- 13: thanks -->
     <section class="slide s-title s-thanks" data-id="danke" data-transition="assemble" data-chapter="" data-sweep="50% 50%">
       <canvas class="fill" id="c-danke"></canvas>
       <div class="title-text center">

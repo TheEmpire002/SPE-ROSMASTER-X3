@@ -299,8 +299,11 @@ class MapControl:
             self.healthbot.cancel(reason)
         self._watchdog.stop()
 
-    def check_person(self, x, y) -> str | None:
-        """Drive to a point on the map and check the person there. Error text or None."""
+    def check_person(self, x, y, source: str = "karte") -> str | None:
+        """Drive to a point on the map and check the person there. Error text or None.
+
+        ``source`` says who asked (shown as "quelle"), e.g. "sturz".
+        """
         if self.healthbot is None:
             return "Healthbot gibt es hier nicht"
         if self.healthbot.active:
@@ -322,7 +325,7 @@ class MapControl:
         if occ_map.nearest_free(x, y, config.HEALTH_AREA_RADIUS_M) is None:
             return "Punkt liegt außerhalb der bekannten Karte"
         self._cancel_others("Healthbot gestartet")
-        reason = self.healthbot.start(x, y, "karte", frame="karte")
+        reason = self.healthbot.start(x, y, source, frame="karte")
         if reason is not None:
             return f"Healthbot: {reason}"
         self._report("info", f"Healthbot: prüft bei ({x:.2f}, {y:.2f})")

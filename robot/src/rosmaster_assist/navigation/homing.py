@@ -54,6 +54,7 @@ from . import avoidance
 from . import path_follower as pf
 from .odometry import Odometry
 from .path_planning import BackgroundPlanner, PlannedPath
+from .progress import ProgressWatch, Stuck, front_phantom
 
 if TYPE_CHECKING:  # only for the type hint -- avoids a circular import
     from .map_localization import MapLocalization
@@ -110,6 +111,15 @@ class Homing:
         self._tolerance: float | None = None
         self._blocked_enough_m = 0.0
         self._arrived = False
+        # depth camera and its obstacle memory, set by the server; without
+        # them it drives on the lidar alone as before
+        self.depth = None
+        self.obstacles = None
+        # stuck on something nobody sees: the lidar says it does not move
+        self._progress = ProgressWatch(watchdog)
+        self._stuck_count = 0
+        self._stuck_last: float | None = None
+        self._stuck_tries = 0
 
     @property
     def active(self) -> bool:
@@ -275,6 +285,7 @@ class Homing:
         self._lift.reset()
         self._page = 0.0
         self._blocked_since = None
+        self._begin_watch()
         goal_x, goal_y = self._goal
         tolerance = config.HOME_TOLERANCE_M if self._tolerance is None else self._tolerance
         name = self._goal_name
@@ -320,6 +331,12 @@ class Homing:
                         self._reason = "hochgehoben -- Position stimmt nicht mehr"
                         log.warning("Homing aborted -- %s", self._reason)
                         return
+                    stuck = self._stuck_check(time.monotonic(), scan)
+                    if stuck is not None:
+                        if not await self._unstick(stuck, f"noch {distance:.2f} m bis zum {name}", scan):
+                            return
+                        # the spot is now a phantom obstacle, the detour picks another direction
+                        continue
                     free = self._detour(command, distance, scan)
                     if free is None and distance <= self._blocked_enough_m:
                         # the goal itself is in the way (person on the floor), closer is impossible
@@ -331,6 +348,15 @@ class Homing:
                         now = time.monotonic()
                         if self._blocked_since is None:
                             self._blocked_since = now
+                        if now - self._blocked_since > config.HOME_DETOUR_WAIT_S and self._stuck_tries:
+                            # boxed in by spots where it got stuck: move aside and try
+                            # again, until the tries are used up
+                            self._blocked_since = None
+                            way = Stuck("kein Weg frei", math.degrees(math.atan2(command.vy, command.vx)))
+                            if not await self._unstick(way, f"noch {distance:.2f} m bis zum {name}", scan,
+                                                       remember=False):
+                                return
+                            continue
                         if now - self._blocked_since > config.HOME_DETOUR_WAIT_S:
                             self._watchdog.stop()
                             blocked = self._obstacle(command)
@@ -373,6 +399,8 @@ class Homing:
             self._watchdog.stop()
             self._reason = "Fehler während der Fahrt"
             log.exception("Homing aborted")
+        finally:
+            self._end_watch()
 
     # --- With a map ------------------------------------------------------------------
 
@@ -391,6 +419,7 @@ class Homing:
         check_time = 0.0
         candidate: tuple[float, float] | None = None
         name = self.label
+        self._begin_watch()
         try:
             path = await self._plan(target) or self._fallback_path()
             if path is None:
@@ -499,7 +528,24 @@ class Homing:
                     await asyncio.sleep(tick)
                     continue
 
-                points = self._memory.points(scan)
+                points = self._with_depth(self._memory.points(scan))
+                stuck = self._stuck_check(now, scan)
+                if stuck is not None:
+                    if not await self._unstick(stuck, f"noch {self._follower.rest_m:.2f} m", scan):
+                        return
+                    # plan around the spot from where it backed off to
+                    pose = self._localization.pose()
+                    if pose is None or not self._localization.confident:
+                        continue  # the loop waits for the pose and plans anew
+                    self._set_block(pose, self._with_depth(self._memory.points(scan)))
+                    path = await self._plan(target)
+                    if path is None:
+                        self._shutdown("kein Weg mehr frei -- festgefahren", warning=True)
+                        return
+                    log.info("%s: stuck, new path %.1f m", name, path.length)
+                    self._set_path(path, angle)
+                    blocked_since = None
+                    continue
                 if now - check_time >= config.NAV_SCAN_CHECK_S:
                     check_time = now
                     seen = self._route_obstacle(pose, scan)
@@ -586,6 +632,104 @@ class Homing:
             self._watchdog.stop()
             self._reason = "Fehler während der Fahrt"
             log.exception("%s aborted", name)
+        finally:
+            self._end_watch()
+
+    # --- depth camera and getting unstuck --------------------------------------------
+
+    def _begin_watch(self) -> None:
+        self._progress.reset()
+        self._stuck_count = 0
+        self._stuck_last = None
+        self._stuck_tries = 0
+        # the camera only while driving: its projector draws power, and on the
+        # x3 a usb device then drops out more easily
+        if config.NAV_USE_DEPTH and self.depth is not None:
+            self.depth.activate("fahrt", True)
+
+    def _end_watch(self) -> None:
+        if self.depth is not None:
+            self.depth.activate("fahrt", False)
+
+    def _with_depth(self, points):
+        """Lidar points plus what only the depth camera saw and spots where it
+        got stuck, all in the robot frame."""
+        if not config.NAV_USE_DEPTH or self.obstacles is None:
+            return points
+        import numpy as np
+
+        self.obstacles.update(time.monotonic())
+        extra = self.obstacles.points()
+        if not len(extra):
+            return points
+        return np.concatenate((np.asarray(points, dtype=float).reshape(-1, 2), extra))
+
+    def _stuck_check(self, now: float, scan) -> Stuck | None:
+        """A verdict once the progress watch said "no progress" NAV_STUCK_VERDICTS
+        times in a row; a single one may be a bump or a wheel slipping."""
+        self._progress.update(now)
+        verdict = self._progress.check(now, scan)
+        if verdict is None:
+            if self._stuck_last is not None and now - self._stuck_last > config.NAV_STUCK_RESET_S:
+                self._stuck_count, self._stuck_last = 0, None
+            return None
+        self._stuck_count += 1
+        self._stuck_last = now
+        if self._stuck_count < config.NAV_STUCK_VERDICTS:
+            return None
+        self._stuck_count, self._stuck_last = 0, None
+        return verdict
+
+    def _escape_direction(self, stuck_deg: float, scan) -> float:
+        """Where to back off to: away from the spot, as far to the side as is
+        free, alternating sides from try to try, so the next attempt passes
+        beside what it pushed against instead of in front of it again."""
+        side = 1.0 if self._stuck_tries % 2 else -1.0
+        sides = config.NAV_UNSTICK_SIDE_DEG
+        offsets = [0.0] + [side * o for o in sides] + [-side * o for o in sides]
+        candidates = [stuck_deg + 180.0 + o for o in offsets]
+        if scan is None:
+            return candidates[0]
+        points = self._with_depth(self._memory.points(scan))
+        free = avoidance.free_per_direction(points, candidates,
+                                            config.EXPLORE_HALF_WIDTH_M + config.AVOID_MARGIN_M)
+        needed = config.NAV_UNSTICK_S * config.NAV_UNSTICK_SPEED + config.AVOID_MARGIN_M
+        # sideways first, straight back only if nothing to the side is free
+        for i in list(range(1, len(candidates))) + [0]:
+            if free[i] >= needed:
+                return candidates[i]
+        return candidates[int(max(range(len(candidates)), key=lambda i: free[i]))]
+
+    async def _unstick(self, stuck: Stuck, rest: str, scan=None, remember: bool = True) -> bool:
+        """Remember the spot as an obstacle and back off a little, to the side
+        where there is room. False once it has tried too often (then it has
+        stopped and set the reason)."""
+        self._stuck_tries += 1
+        if self._stuck_tries > config.NAV_STUCK_MAX_TRIES:
+            self._watchdog.stop()
+            self._reason = f"festgefahren ({stuck.cause}), {rest}"
+            log.warning("%s gives up -- %s", self.label, self._reason)
+            return False
+        log.warning("%s stuck (%s) -- try %d/%d with another way", self.label, stuck.cause,
+                    self._stuck_tries, config.NAV_STUCK_MAX_TRIES)
+        now = time.monotonic()
+        if remember and stuck.direction_deg is not None and self.obstacles is not None:
+            self.obstacles.update(now)
+            self.obstacles.phantom(front_phantom(stuck.direction_deg), now)
+        # stuck while turning has no direction: something at the front corner holds
+        # it, so back off as if it were in front instead of burning the try
+        pushed = stuck.direction_deg if stuck.direction_deg is not None else 0.0
+        # away from what it pushed against; the drive guard checks that way too
+        a = math.radians(self._escape_direction(pushed, scan))
+        back = DriveCommand(config.NAV_UNSTICK_SPEED * math.cos(a), config.NAV_UNSTICK_SPEED * math.sin(a), 0.0)
+        tick = 1.0 / max(1, config.ODOMETRY_HZ)
+        end = now + config.NAV_UNSTICK_S
+        while time.monotonic() < end:
+            self._watchdog.submit(back, source="autonom")
+            await asyncio.sleep(tick)
+        self._watchdog.stop()
+        self._progress.reset()
+        return True
 
     def _finish_blocked(self, distance: float) -> None:
         self._watchdog.stop()
@@ -766,7 +910,7 @@ class Homing:
             return command
         speed = math.hypot(command.vx, command.vy)
         direction = math.degrees(math.atan2(command.vy, command.vx))
-        points = self._memory.points(scan)
+        points = self._with_depth(self._memory.points(scan))
         far = min(distance + config.AVOID_FRONT_M + config.AVOID_MARGIN_M,
                    config.DETOUR_LOOKAHEAD_M + config.HOME_STOP_DISTANCE_M)
         choice = None

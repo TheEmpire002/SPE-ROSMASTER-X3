@@ -402,6 +402,28 @@ NAV_BLOCK_S = 60.0
 NAV_BLOCK_RADIUS_M = 0.3
 # Replan this many times in a row, then give up.
 NAV_MAX_REPLANS = 5
+# drives to a goal and home (also the healthbot's) use the depth camera, so
+# what lies below the lidar plane (low boxes, chair legs) goes into avoidance
+# and the drive guard; robot test 01.12.: it drove into a low object the
+# lidar did not see, the camera only ran while exploring
+NAV_USE_DEPTH = True
+# stuck on such a drive: the progress watch (PROGRESS_*) has to say "no
+# progress" this many times in a row (about NAV_STUCK_VERDICTS x
+# PROGRESS_WINDOW_S seconds), a single verdict may be a bump ...
+NAV_STUCK_VERDICTS = 2
+# ... and verdicts further apart than this (s) do not add up
+NAV_STUCK_RESET_S = 5.0
+# then it remembers the spot as a phantom (PROGRESS_PHANTOM_S), backs off this
+# long (s) at this speed (m/s), about 30 cm so the detour can pass the spot
+# diagonally, and tries another way: by map it plans around the spot, without
+# one the detour picks another direction; at most this many tries per drive
+NAV_UNSTICK_S = 2.5
+NAV_UNSTICK_SPEED = 0.12
+NAV_STUCK_MAX_TRIES = 6
+# backing off goes away from the spot, turned this far (degrees) to one side,
+# first that fits wins; sides alternate from try to try so the next attempt
+# passes beside the spot instead of in front of it again
+NAV_UNSTICK_SIDE_DEG = (45.0, 60.0, 30.0, 75.0)
 # look-ahead while driving to a goal: every NAV_SCAN_CHECK_S the fresh scan
 # is checked for something on the next NAV_SCAN_CHECK_M of the route (within
 # half the robot width plus the margin) that the map does not know, e.g. a
@@ -2396,3 +2418,37 @@ CONDITION_BENCHMARK_FILE = Path.home() / ".rosmaster" / "pose_benchmark.json"
 # Music when getting help (in the package under data/).
 HEALTH_MUSIC_FILE = "BeatboxJungs.m4a"
 HEALTH_MUSIC_TITLE = "Beatbox Jungs"
+
+# --- Link to the wifi CSI fall detection (health/fall_link.py) ---------------
+
+# address of the fall detection pi, e.g. "http://10.42.0.80:8080"; None = off
+# (with --mock simulated); changed at runtime via POST /sturz/einstellungen and
+# then kept with the room in FALL_LINK_STATE_PATH
+FALL_LINK_URL: str | None = None
+FALL_LINK_STATE_PATH = Path.home() / ".rosmaster" / "sturz.json"
+# the detector updates about 5 times a second and latches an alarm for a while,
+# so polling twice a second misses nothing
+FALL_LINK_POLL_S = 0.5
+# a lost detector must not hold up the loop for long
+FALL_LINK_TIMEOUT_S = 1.5
+# confidence curve shown in the presentation (s)
+FALL_LINK_HISTORY_S = 60.0
+# last alarms kept with what the robot did
+FALL_LINK_EVENTS = 10
+# name sent with the acknowledgement
+FALL_LINK_BY = "rosmaster-x3"
+# simulation: how long a test fall stays latched (s)
+FALL_LINK_SIM_LATCH_S = 20.0
+# simulation: alarm threshold shown, and the person switches between walking
+# and resting this often (s)
+FALL_LINK_SIM_THRESHOLD = 0.6
+FALL_LINK_SIM_PERIOD_S = 8.0
+# confidence sent with a test fall (the detector alarms above its threshold)
+FALL_LINK_TEST_CONFIDENCE = 0.93
+# a fall whose check could not start (healthbot busy, pose unknown) is tried
+# again this often (s) while the detector still reports it
+FALL_LINK_RETRY_S = 3.0
+# room names longer than this are cut (they show on the slide)
+FALL_LINK_ROOM_NAME_MAX = 40
+# alarm ids remembered as handled; old ones drop out
+FALL_LINK_SEEN_MAX = 100
