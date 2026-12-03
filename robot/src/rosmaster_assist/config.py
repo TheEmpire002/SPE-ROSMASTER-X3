@@ -609,11 +609,6 @@ NAV_GUESS_CLEARANCE_M = 0.20
 NAV_GUESS_REPLAN_S = 2.0
 # map drives that lose the pose stop, relocalize and continue
 NAV_RELOCALIZE_WAIT_S = 20.0
-# a jump in the lidar picture during a map drive (lifted?) first stops it and
-# searches the pose again, at most this many times per drive; a robot really
-# lifted does not find its pose and ends after NAV_RELOCALIZE_WAIT_S (robot
-# test: fast driving and turning ended map drives after a few seconds)
-NAV_LIFT_PAUSES = 3
 NAV_RELOCALIZE_TURN = True
 NAV_RELOCALIZE_TURN_AFTER_S = 5.0
 NAV_RELOCALIZE_OMEGA = 0.3
@@ -1699,10 +1694,6 @@ DIAG_SLOW_S = 5.0
 # 10.5 V the battery gets damaged and the board keeps disconnecting.
 BATTERY_WARN_V = 11.1
 BATTERY_CRITICAL_V = 10.5
-# autonomous drives slow down only when the battery stays below
-# BATTERY_WARN_V this long (s): the voltage dips briefly when the motors
-# start (robot test: one dip at 12.2 V at rest halved the speed)
-BATTERY_LOW_HOLD_S = 6.0
 
 # If the voltage falls this far below the maximum of the last minute, it
 # counts as a voltage dip (typically: motors starting at the same time).
@@ -2106,10 +2097,9 @@ HEALTH_ACTIVE = True
 # Nudging with real contact. Off: the step is skipped and the verdict comes
 # from observing and talking alone.
 HEALTH_NUDGE_ACTIVE = True
-# speed when nudging (m/s): slow, so the contact is only a tap, but above
-# HEALTH_APPROACH_MIN_SPEED -- at 0.05 the wheels crept and stalled and the
-# stall counted as contact although nobody was touched (third robot test)
-HEALTH_NUDGE_SPEED = 0.09
+# Speed when nudging (m/s). Very slow, so the contact is only a tap and the
+# robot stops at once.
+HEALTH_NUDGE_SPEED = 0.05
 # At most this far (m) beyond the measured lidar distance. It never drives
 # further, even if it feels no resistance.
 HEALTH_NUDGE_DEPTH_M = 0.10
@@ -2117,34 +2107,13 @@ HEALTH_NUDGE_DEPTH_M = 0.10
 HEALTH_NUDGE_COUNT = 2
 # Distance (m) back after each nudge.
 HEALTH_NUDGE_BACK_M = 0.08
-# Distance (m) back when no nudge helped or it could not get close, before
-# it turns to look for a helper: pressed against a leg it had no room to
-# turn and got stuck (fourth robot test 24.11.)
-HEALTH_HELP_BACK_M = 0.3
-# Wheels slipping: they turn, but the lidar does not see the scene ahead come
-# closer. Blocked when the wheels gained at least HEALTH_SLIP_MIN_WAY_M within
-# HEALTH_SLIP_WINDOW_S (s) while the median distance ahead (lidar points
-# within ±HEALTH_SLIP_HALF_DEG, up to HEALTH_SLIP_MAX_RANGE_M, at least
-# HEALTH_SLIP_MIN_POINTS of them) shrank by less than HEALTH_SLIP_RATIO of
-# that way; windows turning more than HEALTH_SLIP_MAX_TURN_DEG do not count.
-# Robot test: it drove into a leg and kept pushing, odometry counted 4 m.
-HEALTH_SLIP_WINDOW_S = 1.0
-HEALTH_SLIP_MIN_WAY_M = 0.05
-HEALTH_SLIP_RATIO = 0.3
-HEALTH_SLIP_HALF_DEG = 30.0
-HEALTH_SLIP_MAX_RANGE_M = 6.0
-HEALTH_SLIP_MIN_POINTS = 8
-HEALTH_SLIP_MAX_TURN_DEG = 10.0
 # Margin for the drive guard while nudging. 0 means contact is allowed --
 # otherwise it would stop 4 cm short of the person as intended. Speed,
 # distance and the dead man's switch still limit it (docs/decisions.md).
 HEALTH_NUDGE_MARGIN_M = 0.0
-# contact: driving at full nudge speed while odometry gains less than
-# HEALTH_NUDGE_STALL_M (m) within HEALTH_NUDGE_CONTACT_S (s) -- the person
-# pushes back. the gain over a window, not the momentary speed: the encoder
-# speed jitters near standstill
-HEALTH_NUDGE_CONTACT_S = 0.5
-HEALTH_NUDGE_STALL_M = 0.01
+# Driving this long (s) with a command while odometry measures no movement
+# counts as contact (the person pushes back).
+HEALTH_NUDGE_CONTACT_S = 0.4
 # Below this measured speed (m/s) it stands still (for contact detection).
 HEALTH_NUDGE_STILL_MS = 0.01
 # A nudge lasts at most this long (s), then back.
@@ -2153,14 +2122,7 @@ HEALTH_NUDGE_MAX_S = 6.0
 HEALTH_NUDGE_START_M = 0.30
 # Speed (m/s) when closing in to nudging distance and when backing off:
 # slow, so the drive guard can stop safely in front of the person.
-HEALTH_APPROACH_SPEED = 0.18
-# closing in it slows down within this distance (m) of the nudge start, but
-# never below the minimum (m/s): the motors do not start at very small values
-HEALTH_APPROACH_SLOWDOWN_M = 0.6
-HEALTH_APPROACH_MIN_SPEED = 0.07
-# speed (m/s) of the healthbot's own drives (to the spot, viewpoints, home,
-# helper search); the autonomous limit AUTONOMOUS_MAX_SPEED still applies
-HEALTH_DRIVE_SPEED = 0.35
+HEALTH_APPROACH_SPEED = 0.12
 # Highest turn rate (rad/s) for turning towards the person while closing in.
 # Small, so the robot does not sweep sideways past them.
 HEALTH_APPROACH_OMEGA_MAX = 0.3
@@ -2172,11 +2134,6 @@ HEALTH_APPROACH_ENOUGH_M = 0.1
 # the wheels stopping at the body end it; 15 s were too short on the robot.
 HEALTH_APPROACH_MAX_S = 40.0
 HEALTH_APPROACH_MAX_M = 4.0
-# a missing or stale scan while closing in: it goes on with the last
-# distance minus the way driven since, for at most this long (s); without
-# any distance it stands and waits that long (robot test: one missing scan
-# ended the approach 0.7 m before the person, nobody was nudged)
-HEALTH_APPROACH_BLIND_S = 3.0
 
 # Approach: within this distance (m) of the goal it counts as arrived.
 # Generous, because the reported spot is only approximate and the person
@@ -2185,18 +2142,6 @@ HEALTH_GOAL_TOLERANCE_M = 0.6
 # If something is in the way and the goal is closer than this (m), that is
 # enough: the obstacle is then usually the person.
 HEALTH_BLOCKED_ENOUGH_M = 1.2
-# map drives of the healthbot: a goal in or behind a wall (reported spot,
-# search point) moves up to this far (m) to the nearest drivable spot, also
-# across the wall; NAV_GOAL_SNAP_M only searches through free space
-HEALTH_GOAL_SNAP_M = 1.5
-# The reported spot is where the person lies, so the drive there ends
-# HEALTH_SPOT_STANDOFF_M (m) before it, or as soon as someone lying in its
-# area is seen over HEALTH_SPOT_CONFIRM_FRAMES frames within
-# HEALTH_SPOT_WATCH_M (m) of it. Robot test: the spot lay just behind the
-# person, it drove round them and into their legs.
-HEALTH_SPOT_STANDOFF_M = 1.2
-HEALTH_SPOT_WATCH_M = 2.5
-HEALTH_SPOT_CONFIRM_FRAMES = 3
 
 # Overall picture: observe this long (s) how much the person moves.
 HEALTH_OBSERVE_S = 5.0
@@ -2207,14 +2152,6 @@ HEALTH_OBSERVE_S = 5.0
 # distance. 0 for the reference switches the scaling off.
 HEALTH_MOTIONLESS_PX = 6.0
 HEALTH_MOTIONLESS_REF_DIAG_PX = 300.0
-# Sitting or standing still is not motionless: with the torso at least this
-# steep (degrees from horizontal) and the head above the shoulders the person
-# counts as upright, and a quiet upright person is no warning sign (someone
-# working at a desk barely moves). Flatter torso or hanging head: slumped.
-HEALTH_UPRIGHT_DEG = 60.0
-# Upright with the thighs flatter than this (degrees from horizontal): sitting,
-# otherwise standing.
-HEALTH_SIT_THIGH_DEG = 45.0
 # Lying: shoulder-hip axis flatter than this many degrees from horizontal.
 HEALTH_LYING_DEG = 35.0
 # ... or the box is this much wider than tall (fallback without keypoints).
@@ -2234,37 +2171,14 @@ HEALTH_FLOOR_MIN_WIDTH_M = 0.35
 # image height, they probably lie on the floor (the camera looks slightly down).
 HEALTH_FLOOR_IMAGE_BOTTOM = 0.75
 # Searching: turn this fast (rad/s) until it sees a person ...
-HEALTH_SEARCH_OMEGA = 0.5
+HEALTH_SEARCH_OMEGA = 0.4
 # ... at most this long (s), about one turn.
 HEALTH_SEARCH_S = 18.0
 # A person counts as centred when less than this many degrees off.
 HEALTH_CENTERED_DEG = 8.0
-# check at a point on the map (/map, "Person prüfen"): only a person whose
-# lidar position lies within this radius (m) of the point counts, so
-# someone standing elsewhere in the room is not checked by mistake
-HEALTH_AREA_RADIUS_M = 1.5
-# area search: if nobody lying is seen from where it arrived (person behind
-# a table, a chair, a sofa), it drives to points on a circle around the spot
-# and looks again from there; radius (m), number of points at most, how far
-# apart on the circle (degrees) and how long it looks at each point (s)
-HEALTH_VIEWPOINT_RADIUS_M = 1.2
-HEALTH_VIEWPOINT_MAX = 4
-HEALTH_VIEWPOINT_STEP_DEG = 70.0
-HEALTH_VIEWPOINT_SEARCH_S = 8.0
-# a viewpoint needs this much room (m) to the nearest wall on the map
-HEALTH_VIEWPOINT_CLEARANCE_M = 0.3
-# before speaking it turns until the face is centred, so the camera (tilt
-# servo for the height) looks the person in the eye; at most this long (s)
-HEALTH_FACE_S = 4.0
-# nudge at the legs (knee and ankle keypoints) instead of the middle of
-# the body; without visible legs it falls back to the middle
-HEALTH_NUDGE_AT_LEGS = True
-# half width (degrees) of the lidar window around the legs: narrow, so the
-# distance is measured to the legs and not to the nearest body part
-HEALTH_LEG_HALF_DEG = 6.0
 
 # Wait this long (s) for an answer after asking.
-HEALTH_ANSWER_S = 7.0
+HEALTH_ANSWER_S = 6.0
 # Questions and announcements (voice; spoken German).
 HEALTH_QUESTION = "Hallo, hören Sie mich? Geht es Ihnen gut?"
 HEALTH_QUESTION_HELP = "Brauchst du Hilfe?"
@@ -2276,90 +2190,6 @@ HEALTH_NUDGE_CALL = "Hallo! Hören Sie mich?"
 # Words that count as an answer (German speech). "ja"/"hilfe" means: get help.
 HEALTH_WORDS_HELP = ("ja", "hilfe", "hilf mir")
 HEALTH_WORDS_NO = ("nein", "alles gut", "geht schon")
-# answers to the first question "geht es ihnen gut?": here "ja" means well
-# and "nein" means unwell; unwell words win, "nicht gut" counts as unwell
-HEALTH_WORDS_WELL = ("ja", "gut", "alles gut", "mir geht es gut", "geht schon", "okay", "passt",
-                     "alles okay")
-HEALTH_WORDS_UNWELL = ("nein", "hilfe", "hilf mir", "schlecht", "schmerzen", "weh", "nicht gut",
-                       "tut weh")
-# speaker or microphone just dropped out (usb reset): wait at most this long
-# (s) for it to come back before the question goes unheard
-HEALTH_AUDIO_WAIT_S = 6.0
-# drive connection lost during a check: the check pauses and goes on when the
-# drive is back within this time (s), otherwise it is cancelled
-HEALTH_DRIVE_RECONNECT_S = 30.0
-
-# fetching help: after the alarm it looks for an upright person (not the one
-# lying there) in the mapped area, asks them to follow and leads them to the
-# person on the floor. off: drive home and play music, as before
-HEALTH_FETCH_HELP = True
-# a helper must be at least this far (m) from the person on the floor
-HEALTH_HELPER_MIN_FROM_VICTIM_M = 1.5
-# nobody whose line of sight passes this close (m) to the person on the
-# floor counts as a helper: the lidar measures past someone lying and the
-# camera may take them for upright (robot test: the victim was the helper)
-HEALTH_HELPER_SIGHT_M = 1.0
-# a helper must look upright (sitting, standing) in this many frames in a row
-HEALTH_HELPER_CONFIRM_FRAMES = 3
-# search points at least this far (m) from the person on the floor: it first
-# drives away from them, out of the room. anyone in the same room would have
-# noticed the person already, so looking around there wastes time. a map
-# without points that far (a single room) falls back to the second distance
-HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M = 5.0
-HEALTH_HELPER_POINT_FALLBACK_M = 2.5
-# driving up to a helper: at most this long (s); the drive guard holding for
-# HEALTH_HELPER_HOLD_S counts as there
-HEALTH_HELPER_APPROACH_S = 30.0
-HEALTH_HELPER_HOLD_S = 1.5
-# search for a helper at most this long (s) in total
-HEALTH_HELPER_SEARCH_S = 180.0
-# search points across the map: spacing (m), room to walls (m), how many at
-# most. far apart: it watches for people while driving between them, and with
-# 1.5 m it spent the whole search time turning at the first few points
-HEALTH_HELPER_POINT_SPACING_M = 5.0
-HEALTH_HELPER_POINT_CLEARANCE_M = 0.35
-HEALTH_HELPER_POINTS_MAX = 12
-# at each search point it turns this long (s), about one round
-HEALTH_HELPER_LOOK_S = 14.0
-# it drives up to this distance (m) to a helper before talking to them
-HEALTH_HELPER_TALK_M = 1.0
-# a helper out of sight this long (s) is given up (it turns towards where
-# they were last seen meanwhile)
-HEALTH_HELPER_LOST_S = 3.0
-# walking away: the helper is this much (m) further than the nearest it has
-# been. then it follows at HEALTH_HELPER_CHASE_SPEED (m/s), calls one of
-# HEALTH_HELPER_STOP_CALLS every HEALTH_HELPER_STOP_CALL_S (s) and gives up
-# after HEALTH_HELPER_CHASE_S (s)
-HEALTH_HELPER_AWAY_M = 0.3
-HEALTH_HELPER_CHASE_SPEED = 0.35
-HEALTH_HELPER_STOP_CALL_S = 5.0
-HEALTH_HELPER_CHASE_S = 60.0
-# leading: speed (m/s); someone counts as following when the lidar sees
-# something within this distance (m) and half angle (degrees) behind the robot
-HEALTH_LEAD_SPEED = 0.25
-HEALTH_FOLLOW_MAX_M = 1.6
-HEALTH_FOLLOW_HALF_DEG = 30.0
-# nobody behind for this long (s): stop, call and wait at most HEALTH_LEAD_WAIT_S,
-# at most HEALTH_LEAD_TRIES times, then it goes on alone
-HEALTH_FOLLOW_LOST_S = 3.0
-HEALTH_LEAD_WAIT_S = 10.0
-HEALTH_LEAD_TRIES = 3
-HEALTH_HELPER_CALL = ("Entschuldigung! Dort liegt eine Person und braucht Hilfe. "
-                      "Bitte folgen Sie mir.")
-HEALTH_HELPER_WAIT_CALL = "Bitte folgen Sie mir!"
-# called out at once when it spots a helper (also while driving), so they
-# notice the robot before it reaches them
-HEALTH_HELPER_HAIL = "Hallo! Bitte warten Sie, ich brauche Ihre Hilfe!"
-HEALTH_HELPER_STOP_CALLS = (
-    "Bitte bleiben Sie stehen!",
-    "Hallo, warten Sie bitte! Jemand braucht Hilfe!",
-    "Bitte warten Sie, ein Notfall!",
-)
-HEALTH_HELPER_ARRIVED = "Hier liegt die Person. Bitte helfen Sie ihr."
-HEALTH_HELPER_NONE = "Ich finde niemanden. Ich rufe weiter um Hilfe."
-# Called out at the start of every further search round; the search repeats
-# its points until HEALTH_HELPER_SEARCH_S is up (robot test: one round of 18 s)
-HEALTH_HELPER_ROUND_CALL = "Hallo! Ist hier jemand? Hier braucht jemand Hilfe!"
 
 # Detect on its own: if pose detection sees a lying person continuously
 # for this long (s), it starts the check by itself.
@@ -2369,7 +2199,7 @@ HEALTH_AUTO_S = 3.0
 # the pose detection misses a frame now and then.
 HEALTH_AUTO_GAP_S = 1.0
 
-# the live view on /healthbot keeps the pose detection on while it asks; without a request
+# page /zustand keeps the pose detection on while it asks; without a request
 # for this long (s) it goes off again so the Hailo is free
 CONDITION_VIEW_LEASE_S = 5.0
 # vote and motion on the page over the last this many seconds (s); the
