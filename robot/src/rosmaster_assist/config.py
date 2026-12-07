@@ -1954,6 +1954,12 @@ SPEECH_MICROPHONE_NEVER = ("C270", "Logi", "WebCam", "ORBBEC", "Depth Sensor")
 SPEECH_WAKE_WORD = "robi"
 SPEECH_WAKE_WORD_VARIANTS = ("robbie", "robby", "roby", "robi", "ruby", "rubi", "robin")
 
+# a lone "Robi" wakes the robot ("Ja?") and the next command needs no name;
+# off: vosk squeezes every noise into a lone "ruby"/"robin", the robot kept
+# answering "Ja?" to nobody (07.12.: 37 times in 45 min). commands still need
+# the name in the same sentence ("Robi folgen")
+SPEECH_WAKE_ALONE = False
+
 # For this long (s) after a lone "Robi", the command alone is enough.
 SPEECH_WAKE_WINDOW_S = 5.0
 

@@ -906,7 +906,7 @@ class TestRuns:
         names = ["CAMERA_FPS", "PERSON_CAMERA", "POSE_MAX_FRAME_AGE_S"]
         if kind == "mikro":
             names += ["SPEECH_MIN_CONFIDENCE", "SPEECH_MIN_CONFIDENCE_MUSIC", "SPEECH_MAX_UNK_SHARE",
-                      "SPEECH_MICROPHONE", "SPEECH_WAKE_WINDOW_S", "TESTS_MOTOR_SLOW_MS",
+                      "SPEECH_MICROPHONE", "SPEECH_WAKE_ALONE", "SPEECH_WAKE_WINDOW_S", "TESTS_MOTOR_SLOW_MS",
                       "TESTS_MOTOR_FAST_MS", "TESTS_MOTOR_OMEGA"]
         else:
             names += ["HEALTH_LYING_DEG", "HEALTH_LYING_ASPECT", "HEALTH_FORESHORTEN_RATIO", "HEALTH_FLOOR_MIN_WIDTH_M",

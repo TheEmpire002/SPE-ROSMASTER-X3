@@ -75,7 +75,20 @@ config.SPEECH_STOP_WITHOUT_WAKE_WORD = False
 check("stop without wake word can be disabled", sp.command_from_text("stopp") is None)
 config.SPEECH_STOP_WITHOUT_WAKE_WORD = old
 
+# --- Lone wake word off (default) ----------------------------------------------------------
+s = sp.SpeechRecognition(mock=True)
+s.start()
+check("lone wake word is off by default", config.SPEECH_WAKE_ALONE is False)
+check("lone Robi: no command", s.hear("ruby") is None)
+check("lone Robi does not wake", not s.awake and s.fetch_commands() == [])
+check("no command without the name afterwards", s.hear("folge mir") is None)
+check("command with the name still works", s.hear("robi folge mir") == sp.FOLLOW)
+s.fetch_commands()
+s.stop()
+
 # --- Wake window ------------------------------------------------------------------------
+old_alone = config.SPEECH_WAKE_ALONE
+config.SPEECH_WAKE_ALONE = True
 s = sp.SpeechRecognition(mock=True)
 s.start()
 check("mock is available", s.available and s.status()["zustand"] == sp.SIMULATED, s.status())
@@ -98,6 +111,7 @@ commands = [e for e in fetched if e["befehl"] != sp.WAKE]
 check("command in the queue", commands == [{"befehl": sp.FOLLOW, "text": "folge mir"}], fetched)
 s.hear("robin la")
 check("Robi in word salad does not wake", not s.awake and s.fetch_commands() == [])
+config.SPEECH_WAKE_ALONE = old_alone
 check("queue empty afterwards", s.fetch_commands() == [])
 check("state shows the command", s.state()["befehl"] == sp.FOLLOW, s.state())
 check("empty text is ignored", s.hear("   ") is None)
