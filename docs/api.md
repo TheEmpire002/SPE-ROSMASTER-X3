@@ -1879,6 +1879,45 @@ a map without such points (a single room) falls back to
 back to where the check started and looks around there; it only looks around
 on the spot when the check started there.
 
+**Robot test of 07.12.** Follow-up fixes:
+
+- **Helper walking away.** Once it drives to a helper, only
+  `HEALTH_HELPER_DROP_FRAMES` (5) frames in a row of them lying give them up
+  (seen from behind the posture is often unclear). When lost it turns towards
+  the last bearing and looks for a helper candidate again in both cameras;
+  `HEALTH_HELPER_LOST_S` is 4 s.
+- **Search points in room middles.** Per grid cell `search.search_points`
+  takes the freest spot from a distance field (`search.room_field`) in which
+  unknown cells and the map edge count as walls. It needs
+  `HEALTH_HELPER_POINT_CLEARANCE_M` (1.0 m); narrow places fall back to
+  `HEALTH_HELPER_POINT_MIN_CLEARANCE_M` (0.6 m).
+- **Second camera.** `HEALTH_WIDE_CAMERA` (`"orientierung"`, the fixed Orbbec
+  colour camera, 66° against 45° of the C270; `None` = off) gets its own pose
+  detection on the shared Hailo, active only during a check (not in the
+  mock). Person search, approach watch and the helper search, confirmation
+  and chase use the tilt camera first and the wide one for people the tilt
+  camera does not see yet; the same person in both is tied by bearing
+  (`HEALTH_WIDE_MATCH_DEG`, 10°). Centred only in the wide camera for
+  `HEALTH_WIDE_TAKEOVER_S` (1.5 s): the check runs through the wide camera
+  and never mixes frames of both cameras. The status `kamera` then names the
+  wide camera. The tilt servo ignores wide-camera keypoints; suspects seen
+  only in the wide camera are turned towards.
+- **Only understood answers count.** `assessment.understood()` accepts
+  wellbeing/answer words or `HEALTH_WORDS_RESPONSE`; other text („nur
+  Unverständliches gehört“) is no answer, so scraps of nearby talk no longer
+  skip the nudging. A nudge reaction by voice needs an understood answer too;
+  a lying person who gives no clear answer to the follow-up is nudged before
+  the alarm.
+- **Localization after a jump.** A homing map drive ignores the lift alarm
+  while the map tracking is sure and its last scan was accepted, but not a
+  second alarm within `NAV_LIFT_TRUST_MAP_S` (5 s), which counts as really
+  lifted. The lost search around the prediction needs `NAV_LOST_MIN_SHARE`
+  (0.7); after `NAV_LOST_GLOBAL_AFTER` failed stages the radius grows by
+  `NAV_LOST_RADIUS_GROW` (×2) up to
+  `NAV_LOST_MAX_RADIUS_M` (3 m). The whole map is only searched with
+  `NAV_LOST_GLOBAL` (default `False`): a similar room elsewhere fits as well
+  (07.12.: a wrong pose at x=9.5).
+
 **Fourth robot test of 24.11.** Follow-up fixes:
 
 - **Stops before the reported spot.** The spot is where the person lies, so

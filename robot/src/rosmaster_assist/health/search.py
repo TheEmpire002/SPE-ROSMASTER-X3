@@ -50,27 +50,59 @@ def viewpoints(target, robot_xy, radius: float, count: int, step_deg: float,
     return result
 
 
-def search_points(occ_map, start, spacing: float, clearance: float,
-                  max_count: int, avoid=None, avoid_m: float = 0.0) -> list[tuple[float, float]]:
-    """Free points on a grid over the map, nearest first, then nearest neighbour.
+def room_field(occ_map, maximum: float):
+    """Distance of each cell (m) to the nearest wall or unknown cell.
 
-    The order keeps the drives between the points short. Unreachable points
-    are not filtered here: homing gives up on them and the search goes on.
-    Points closer than ``avoid_m`` to ``avoid`` (the person on the floor) are
-    left out.
+    the map's own field only knows walls; a free spot at the edge of the
+    mapped area may have a wall right behind the unknown part
+    """
+    from ..mapping.occ_map import distance_field
+
+    # the map edge counts as a wall too
+    blocked = np.pad(np.asarray(occ_map.occupied | occ_map.unknown, dtype=bool), 1, constant_values=True)
+    return distance_field(blocked, occ_map.resolution, maximum)[1:-1, 1:-1]
+
+
+def search_points(occ_map, start, spacing: float, clearance: float,
+                  max_count: int, avoid=None, avoid_m: float = 0.0,
+                  min_clearance: float | None = None) -> list[tuple[float, float]]:
+    """One free point per grid cell over the map, nearest first, then nearest neighbour.
+
+    Each cell takes its spot farthest from walls and unknown areas (the
+    middle of the room), and only if it has ``clearance`` there; a cell
+    without such a spot takes one with ``min_clearance`` (narrow hall, only
+    used when smaller than ``clearance``). The
+    order keeps the drives between the points short. Unreachable points are
+    not filtered here: homing gives up on them and the search goes on.
+    Points closer than ``avoid_m`` to ``avoid`` (the person on the floor)
+    are left out.
     """
     if occ_map is None:
         return []
-    x0, y0 = float(occ_map.origin[0]), float(occ_map.origin[1])
-    w = occ_map.width * occ_map.resolution
-    h = occ_map.height * occ_map.resolution
+    need = clearance if min_clearance is None else min(clearance, min_clearance)
+    # capped at half a cell: lower caps tie whole room middles and argmax
+    # would take the corner of the cell
+    field = room_field(occ_map, max(clearance, spacing / 2))
+    field = np.where(occ_map.free, field, -1.0)
+    if avoid is not None and avoid_m > 0.0:
+        ix = np.arange(occ_map.width)
+        iy = np.arange(occ_map.height)
+        wx, wy = occ_map.world(ix, iy)
+        near = np.hypot(wx[None, :] - avoid[0], wy[:, None] - avoid[1]) < avoid_m
+        field = np.where(near, -1.0, field)
+    cells = max(1, int(round(spacing / occ_map.resolution)))
     candidates = []
-    for x in np.arange(x0 + spacing / 2, x0 + w, spacing):
-        for y in np.arange(y0 + spacing / 2, y0 + h, spacing):
-            if avoid is not None and math.dist((float(x), float(y)), avoid) < avoid_m:
+    for y0 in range(0, occ_map.height, cells):
+        for x0 in range(0, occ_map.width, cells):
+            block = field[y0:y0 + cells, x0:x0 + cells]
+            if block.size == 0:
                 continue
-            if _room(occ_map, float(x), float(y), clearance):
-                candidates.append((float(x), float(y)))
+            j = int(np.argmax(block))
+            by, bx = divmod(j, block.shape[1])
+            if float(block[by, bx]) < need:
+                continue
+            wx, wy = occ_map.world(x0 + bx, y0 + by)
+            candidates.append((float(wx), float(wy)))
     order = []
     here = (float(start[0]), float(start[1]))
     while candidates and len(order) < max_count:

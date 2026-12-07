@@ -599,9 +599,18 @@ NAV_LOST_RADIUS_BASE_M = 0.5
 NAV_LOST_RADIUS_PER_M = 0.5
 # search near the breadcrumbs first (m)
 NAV_CRUMB_SEARCH_M = 0.8
-# after this many failed local stages search the whole map, at most this often (s)
+# after this many failed local stages the radius doubles up to
+# NAV_LOST_MAX_RADIUS_M around the prediction; the whole map only with
+# NAV_LOST_GLOBAL: a similar room elsewhere fits as well, and a pose 5 m off
+# is worse than none (robot test 07.12.: a 26 cm jump ended at x=9.5 by a global search)
 NAV_LOST_GLOBAL_AFTER = 3
+NAV_LOST_MAX_RADIUS_M = 3.0
+NAV_LOST_RADIUS_GROW = 2.0
+NAV_LOST_GLOBAL = False
 NAV_GLOBAL_SEARCH_S = 10.0
+# share of hits for a search around the prediction: the prior narrows it
+# down already, 0.8 failed with a person standing next to the robot
+NAV_LOST_MIN_SHARE = 0.7
 
 # --- way back (navigation/breadcrumbs.py) ---
 BREADCRUMB_M = 0.2
@@ -636,6 +645,9 @@ NAV_RELOCALIZE_WAIT_S = 20.0
 # lifted does not find its pose and ends after NAV_RELOCALIZE_WAIT_S (robot
 # test: fast driving and turning ended map drives after a few seconds)
 NAV_LIFT_PAUSES = 3
+# a lift alarm while the map tracking is sure is ignored (wheel slip on a
+# turn), but not a second one within this time (s): then it is lifted
+NAV_LIFT_TRUST_MAP_S = 5.0
 NAV_RELOCALIZE_TURN = True
 NAV_RELOCALIZE_TURN_AFTER_S = 5.0
 NAV_RELOCALIZE_OMEGA = 0.3
@@ -1237,6 +1249,18 @@ PERSON_MIN_SCORE = 0.5
 # Which camera from CAMERA_ROLES looks for people. If the role is missing
 # from CAMERA_ROLES, detection uses the default camera.
 PERSON_CAMERA = "personen"
+
+# second pose detection through this fixed camera (CAMERA_ROLES) while the
+# healthbot searches for the person or a helper: the orbbec sees 66° against
+# the 45° of the c270, so it turns towards people the tilt camera does not
+# see yet instead of sweeping blindly. None switches it off
+HEALTH_WIDE_CAMERA = "orientierung"
+# someone centred only in the wide camera this long (s): the tilt camera
+# looks over them (lying low and close), so the check runs on the wide one
+HEALTH_WIDE_TAKEOVER_S = 1.5
+# the same person in both cameras: bearings at most this far apart (degrees);
+# both look straight ahead, so the bearing ties them together
+HEALTH_WIDE_MATCH_DEG = 10.0
 
 # --- Object detection (sensors/objects.py) -----------------------------------------
 # yolo with 80 coco classes on the hailo, through the logitech c270 (it
@@ -2317,6 +2341,10 @@ HEALTH_WORDS_NO = ("nein", "alles gut", "geht schon")
 # and "nein" means unwell; unwell words win, "nicht gut" counts as unwell
 HEALTH_WORDS_WELL = ("ja", "gut", "alles gut", "mir geht es gut", "geht schon", "okay", "passt",
                      "alles okay")
+# other words that show the person answers (without saying how they are);
+# anything else heard counts as no answer: the microphone picks up scraps
+# of talk nearby
+HEALTH_WORDS_RESPONSE = ("hallo", "was ist los", "wer bist du", "lass mich", "geh weg")
 HEALTH_WORDS_UNWELL = ("nein", "hilfe", "hilf mir", "schlecht", "schmerzen", "weh", "nicht gut",
                        "tut weh")
 # speaker or microphone just dropped out (usb reset): wait at most this long
@@ -2338,6 +2366,11 @@ HEALTH_HELPER_MIN_FROM_VICTIM_M = 1.5
 HEALTH_HELPER_SIGHT_M = 1.0
 # a helper must look upright (sitting, standing) in this many frames in a row
 HEALTH_HELPER_CONFIRM_FRAMES = 3
+# once it drives to a helper, only this many frames in a row of them lying
+# give them up; walking away seen from behind the posture is often unclear,
+# and their way may lead past the person (robot test 07.12.: dropped twice
+# while still in view)
+HEALTH_HELPER_DROP_FRAMES = 5
 # search points at least this far (m) from the person on the floor: it first
 # drives away from them, out of the room. anyone in the same room would have
 # noticed the person already, so looking around there wastes time. a map
@@ -2354,7 +2387,11 @@ HEALTH_HELPER_SEARCH_S = 180.0
 # most. far apart: it watches for people while driving between them, and with
 # 1.5 m it spent the whole search time turning at the first few points
 HEALTH_HELPER_POINT_SPACING_M = 5.0
-HEALTH_HELPER_POINT_CLEARANCE_M = 0.35
+# each grid cell takes its freest spot (room middle), counting unknown map
+# areas as walls: with 0.35 m and cell centres it drove almost into the wall
+# before turning (robot test 07.12.). narrow places fall back to the second value
+HEALTH_HELPER_POINT_CLEARANCE_M = 1.0
+HEALTH_HELPER_POINT_MIN_CLEARANCE_M = 0.6
 HEALTH_HELPER_POINTS_MAX = 12
 # at each search point it turns this long (s), about one round
 HEALTH_HELPER_LOOK_S = 14.0
@@ -2362,7 +2399,7 @@ HEALTH_HELPER_LOOK_S = 14.0
 HEALTH_HELPER_TALK_M = 1.0
 # a helper out of sight this long (s) is given up (it turns towards where
 # they were last seen meanwhile)
-HEALTH_HELPER_LOST_S = 3.0
+HEALTH_HELPER_LOST_S = 4.0
 # walking away: the helper is this much (m) further than the nearest it has
 # been. then it follows at HEALTH_HELPER_CHASE_SPEED (m/s), calls one of
 # HEALTH_HELPER_STOP_CALLS every HEALTH_HELPER_STOP_CALL_S (s) and gives up

@@ -410,6 +410,8 @@ class Homing:
         self._lift.reset()
         replans = 0
         lift_pauses = 0
+        # when a lift alarm was last overruled by the map tracking
+        lift_trusted_at: float | None = None
         uncertain_since: float | None = None
         resume_left = 0
         last_nr = None
@@ -510,7 +512,15 @@ class Homing:
                     await asyncio.sleep(tick)
                     continue
                 memory_pose = self._memory.pose if self._memory.measuring else None
-                if self._lift.check(scan, memory_pose):
+                if (self._lift.check(scan, memory_pose) and self._map_still_matches()
+                        and (lift_trusted_at is None or now - lift_trusted_at > config.NAV_LIFT_TRUST_MAP_S)):
+                    # wheels slipped on a turn, the map tracking still fits:
+                    # a fresh search could only lose a good pose (robot test 07.12.).
+                    # a second alarm soon after is taken seriously (really lifted)
+                    log.info("%s: lidar picture jumped, but the map still matches -- goes on", name)
+                    lift_trusted_at = now
+                    self._lift.reset()
+                elif self._lift.lifted:
                     lift_pauses += 1
                     if lift_pauses > config.NAV_LIFT_PAUSES:
                         self._shutdown("hochgehoben -- Lage wird neu gesucht", warning=True)
@@ -634,6 +644,19 @@ class Homing:
             log.exception("%s aborted", name)
         finally:
             self._end_watch()
+
+    def _map_still_matches(self) -> bool:
+        """The map tracking is sure and its last scan was accepted.
+
+        lifted and carried away, the scans stop fitting the prediction and
+        the pose turns unsure within NAV_CONFIDENT_S; then the waiting
+        branch searches anyway
+        """
+        loc = self._localization
+        if loc is None or not loc.confident:
+            return False
+        track = getattr(loc, "last_track", None)
+        return track is not None and track.accepted and track.kind == "track"
 
     # --- depth camera and getting unstuck --------------------------------------------
 

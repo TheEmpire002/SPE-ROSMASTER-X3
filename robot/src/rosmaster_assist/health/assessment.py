@@ -437,7 +437,21 @@ def answer(heard: list[str] | None) -> dict:
     if not heard:
         return sign("antwort", FLAGGED, "", "keine Antwort")
     text = " / ".join(heard)
+    if not understood(heard):
+        # the microphone also hears people talking nearby; such scraps used
+        # to count as an answer and the nudging was skipped (robot test 07.12.)
+        return sign("antwort", FLAGGED, text, f"nur Unverständliches gehört: „{text}“")
     return sign("antwort", OK, text, f"hat geantwortet: „{text}“")
+
+
+def understood(texts: list[str] | None) -> bool:
+    """Is there a real answer in it: yes, no, well, help or a typical reply?"""
+    if not texts:
+        return False
+    if interpret_wellbeing(texts) is not None or interpret_answer(texts) is not None:
+        return True
+    words = re.findall(r"\w+", " ".join(texts).lower())
+    return any(_find(words, w) >= 0 for w in config.HEALTH_WORDS_RESPONSE)
 
 
 def _find(words: list[str], phrase: str) -> int:

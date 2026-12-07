@@ -71,20 +71,29 @@ _REACTION_S = 2.5  # after each nudge, watch this long for movement or words
 _SPEAK_MAX_S = 15.0
 _MUSIC_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
+# which camera the person under check is judged through
+NEAR_VIEW = "nah"   # c270 on the tilt servo (pose)
+WIDE_VIEW = "weit"  # fixed wide camera (wide_pose), people tagged "weit"
+
 
 class Healthbot:
     def __init__(self, watchdog, odometry, homing, lidar=None, pose=None,
-                 voice=None, speech=None, mukke=None, report=None, on_finished=None) -> None:
+                 voice=None, speech=None, mukke=None, report=None, on_finished=None,
+                 wide_pose=None) -> None:
         """``homing`` is a separate ``Homing`` instance (not the one of the
         homing drive) so its display is not overwritten by healthbot drives.
         ``report(message)`` is an async callback that sends a message to all
         clients. ``on_finished(record)`` is called once per check with its
-        record (may be sync or async)."""
+        record (may be sync or async). ``wide_pose`` is an optional second
+        pose detection through a fixed wide camera: searches turn towards
+        people it sees before the tilt camera does."""
         self._watchdog = watchdog
         self._odometry = odometry
         self._homing = homing
         self._lidar = lidar
         self._pose = pose
+        self._wide_pose = wide_pose if wide_pose is not None and getattr(wide_pose, "available", False) else None
+        self._view = NEAR_VIEW
         self._voice = voice
         self._speech = speech
         self._mukke = mukke
@@ -136,6 +145,8 @@ class Healthbot:
         self._posture: str | None = None
         self._viewpoints: list[dict] = []
         self._helper: dict | None = None
+        # lying, on the floor or slumped: then no clear answer means nudging
+        self._down_position = False
         self._music: dict = {"played": False, "error": None}
 
     # ------------------------------------------------------------------ status
@@ -171,7 +182,9 @@ class Healthbot:
             "wache": self.watch,
             "stupsen_aktiv": config.HEALTH_NUDGE_ACTIVE,
             "person": self._person_summary(),
-            "kamera": getattr(self._pose, "camera_name", None),
+            # the app shows this camera and draws the person's keypoints on it
+            "kamera": (self._wide_pose.camera_name if self._view == WIDE_VIEW and self._wide_pose is not None
+                       else getattr(self._pose, "camera_name", None)),
         }
 
     def map_view(self) -> dict:
@@ -200,7 +213,10 @@ class Healthbot:
             return []
         out = []
         try:
-            for person in self._pose.people()[:6]:
+            near = self._pose.people()
+            # someone both cameras see only once, from the tilt camera
+            wide = [q for q in self._wide_people() if self._bearing_match(near, q, lambda _: True) is None]
+            for person in (near + wide)[:6]:
                 place = self._place_of(person)
                 if place is not None:
                     out.append({"x": round(place[0], 2), "y": round(place[1], 2),
@@ -214,7 +230,9 @@ class Healthbot:
         """The person under check for the camera tilt (eye contact), else None."""
         if not (self.active and self._pose_on):
             return None
-        return self._seen()
+        p = self._seen()
+        # keypoints of the wide camera would aim the tilt servo wrongly
+        return None if p is None or p.get("weit") else p
 
     @property
     def camera_still(self) -> bool:
@@ -232,6 +250,8 @@ class Healthbot:
     def _use_pose(self, on: bool) -> None:
         self._pose_on = on
         self._pose.activate(on, "healthbot")
+        if self._wide_pose is not None:
+            self._wide_pose.activate(on, "healthbot")
 
     def _note(self, text: str, state: str | None = None) -> None:
         if state is not None:
@@ -283,6 +303,7 @@ class Healthbot:
         self._reset_record()
         self._started_at = time.time()
         self._source = source
+        self._view = NEAR_VIEW
         self._target = None if x is None or y is None else {
             "x": round(float(x), 2), "y": round(float(y), 2), "quelle": source,
             "rahmen": "karte" if by_map else "odom",
@@ -554,9 +575,55 @@ class Healthbot:
 
     def _seen(self) -> dict | None:
         """The person under check: tracked from frame to frame, so a second
-        person walking past does not take over."""
-        people = self._pose.people() if self._pose is not None else []
+        person walking past does not take over. Through the camera chosen
+        when they were found (``_view``), never mixed: frames of two cameras
+        would look like movement."""
+        if self._view == WIDE_VIEW:
+            people = self._wide_people()
+        else:
+            people = self._near_people()
         return am.pick_patient(people, self._person)
+
+    def _wide_people(self) -> list[dict]:
+        """People in the wide camera, tagged ``"weit": True``; empty without it."""
+        w = self._wide_pose
+        if w is None or not self._pose_on:
+            return []
+        try:
+            return [dict(q, weit=True) for q in w.people()]
+        except Exception:  # noqa: BLE001 -- the wide camera is only a help
+            log.debug("wide camera people failed", exc_info=True)
+            return []
+
+    def _near_people(self) -> list[dict]:
+        return self._pose.people() if self._pose is not None else []
+
+    def _fov(self, person: dict | None) -> float:
+        """Field of view of the camera the person was seen in."""
+        if person is not None and person.get("weit") and self._wide_pose is not None:
+            return self._wide_pose.fov_deg
+        return self._pose.fov_deg if self._pose is not None else config.CAMERA_FOV_DEG
+
+    def _bearing_match(self, people: list[dict], last: dict, accept) -> dict | None:
+        """Who in ``people`` is ``last`` seen by the other camera: the nearest
+        bearing, at most HEALTH_WIDE_MATCH_DEG off."""
+        cand = [q for q in people if accept(q)]
+        if not cand:
+            return None
+        best = min(cand, key=lambda q: abs(q["winkel"] - last["winkel"]))
+        return best if abs(best["winkel"] - last["winkel"]) <= config.HEALTH_WIDE_MATCH_DEG else None
+
+    def _follow_track(self, last: dict, accept=lambda q: True) -> dict | None:
+        """``last`` in the newest frames of both cameras.
+
+        the tilt camera wins as soon as it sees them (keypoints for the
+        checks, eye contact); leaving its narrow view, the wide camera keeps
+        them (walking away sideways)
+        """
+        near, wide = self._near_people(), self._wide_people()
+        if last.get("weit"):
+            return self._bearing_match(near, last, accept) or (am.track(wide, last) if wide else None)
+        return (am.track(near, last) if near else None) or self._bearing_match(wide, last, accept)
 
     def _distance(self, person: dict | None, leg_angle: float | None = None) -> float | None:
         """Lidar distance to the person (nearest point of their piece),
@@ -574,7 +641,7 @@ class Healthbot:
             if len(near):
                 return float(np.min(np.hypot(near[:, 0], near[:, 1])))
         if person is not None:
-            half = (person["box"][2] - person["box"][0]) * self._pose.fov_deg / 2
+            half = (person["box"][2] - person["box"][0]) * self._fov(person) / 2
             piece = am.lidar_piece(points, person["winkel"], half)
             if piece is not None:
                 return piece[0]
@@ -640,7 +707,7 @@ class Healthbot:
 
     def _part_angle(self, person: dict | None, indices) -> float | None:
         assert self._pose is not None
-        return am.part_angle(person, indices, self._pose.fov_deg)
+        return am.part_angle(person, indices, self._fov(person))
 
     def _leg_angle(self, person: dict | None) -> float | None:
         if not config.HEALTH_NUDGE_AT_LEGS:
@@ -787,36 +854,56 @@ class Healthbot:
         hold_until = 0.0
         suspect = False
         slow_left = config.HEALTH_SUSPECT_MAX_S
+        wide_centred: float | None = None
         last = self._now()
+
+        # with a map point only who is in that area: someone standing
+        # elsewhere in the room is turned past
+        def in_area(q: dict) -> bool:
+            return self._in_area(q, inside_counts=True)
+
+        def first(pool: list[dict]) -> dict | None:
+            return am.pick_patient([q for q in pool if in_area(q) and (am.down(q) or not down_only)], None)
+
         while self._now() < deadline:
             now = self._now()
             dt, last = now - last, now
-            people = self._pose.people() if self._pose is not None else []
-            # with a map point only who is in that area: someone standing
-            # elsewhere in the room is turned past
-            near = [q for q in people if self._in_area(q, inside_counts=True)]
+            near_cam, wide_cam = self._near_people(), self._wide_people()
             # worth a closer look: someone who is not clearly upright
-            suspects = [q for q in people if am.posture(q) not in am.UPRIGHT_POSTURES]
+            suspects = [q for q in near_cam + wide_cam if am.posture(q) not in am.UPRIGHT_POSTURES]
             if locked is not None:
-                again = am.track(near, locked) if near else None
+                again = self._follow_track(locked, in_area)
+                if again is not None and not in_area(again):
+                    again = None
                 missing = 0 if again is not None else missing + 1
                 locked = again or (locked if missing * _TICK_S < 1.0 else None)
                 p = again
             else:
                 p = None
             if locked is None:
-                if down_only:
-                    downs = [q for q in near if am.down(q)]
-                    p = am.pick_patient(downs, None)
-                else:
-                    p = am.pick_patient(near, None)
+                # the tilt camera first; the wide one sees 66° instead of 45°
+                # and turns it towards someone the tilt camera misses
+                p = first(near_cam) or first(wide_cam)
                 locked = p
+            if p is None or not p.get("weit") or abs(p["winkel"]) > config.HEALTH_CENTERED_DEG:
+                # the takeover wait starts anew with every wide-only centring
+                wide_centred = None
             if p is not None:
                 suspect = False
                 self._person = p
                 if abs(p["winkel"]) <= config.HEALTH_CENTERED_DEG:
+                    if not p.get("weit"):
+                        self._watchdog.stop()
+                        return p
+                    # centred, but only the wide camera sees them: the tilt
+                    # camera looks over someone lying low and close
+                    wide_centred = wide_centred if wide_centred is not None else now
                     self._watchdog.stop()
-                    return p
+                    if now - wide_centred >= config.HEALTH_WIDE_TAKEOVER_S:
+                        self._note("Kamera oben sieht die Person nicht -- prüft mit der festen Kamera")
+                        return p
+                    await self._tick()
+                    continue
                 # swing in proportionally; limited so they do not slip out of the image
                 omega = max(-config.HEALTH_SEARCH_OMEGA, min(config.HEALTH_SEARCH_OMEGA, math.radians(p["winkel"]) * 1.5))
                 self._drive(omega=omega)
@@ -833,7 +920,11 @@ class Healthbot:
                 if self._now() < hold_until:
                     self._watchdog.stop()
                 else:
-                    self._drive(omega=config.HEALTH_SEARCH_OMEGA * config.HEALTH_SUSPECT_OMEGA_FACTOR)
+                    # towards them (the wide camera may see them off to the
+                    # right), past the middle the usual way
+                    off = suspects[0]["winkel"]
+                    sign = math.copysign(1.0, off) if abs(off) > config.HEALTH_CENTERED_DEG else 1.0
+                    self._drive(omega=sign * config.HEALTH_SEARCH_OMEGA * config.HEALTH_SUSPECT_OMEGA_FACTOR)
             else:
                 suspect = False
                 self._drive(omega=config.HEALTH_SEARCH_OMEGA)
@@ -866,7 +957,7 @@ class Healthbot:
             left = math.hypot(tx - pose[0], ty - pose[1])
             if left <= config.HEALTH_SPOT_STANDOFF_M:
                 return "kurz vor der Stelle"
-            people = self._pose.people() if self._pose is not None and left <= config.HEALTH_SPOT_WATCH_M else []
+            people = (self._near_people() + self._wide_people()) if left <= config.HEALTH_SPOT_WATCH_M else []
             if any(am.down(q) and self._in_area(q) for q in people):
                 seen["good"] += 1
             else:
@@ -996,13 +1087,16 @@ class Healthbot:
             await self._send("warning", "Healthbot: Keine Person gefunden – bitte selbst nachsehen")
             await self._home()
             return
-        self._note(f"Person gefunden ({person['winkel']:+.0f}°), beobachtet {config.HEALTH_OBSERVE_S:.0f} s")
+        # judged through the camera that found them, never both mixed
+        self._view = WIDE_VIEW if person.get("weit") else NEAR_VIEW
+        self._note(f"Person gefunden ({person['winkel']:+.0f}°"
+                   f"{', feste Kamera' if self._view == WIDE_VIEW else ''}), beobachtet {config.HEALTH_OBSERVE_S:.0f} s")
         history = await self._observe(config.HEALTH_OBSERVE_S)
         person = history[-1] if history else self._seen()
         # all frames vote: one frame with swapped keypoints must not decide
         self._check(am.lying_over(history, person))
         assert self._pose is not None  # start() requires pose detection
-        self._check(am.floor(person, self._points(), self._pose.fov_deg))
+        self._check(am.floor(person, self._points(), self._fov(person)))
         self._check(am.motionless(history))
         self._posture = am.posture_over(history)
         if self._posture is not None:
@@ -1011,6 +1105,7 @@ class Healthbot:
         # gets nudged (robot test: a slumped person was never nudged)
         position = (any(self._checks[n]["zustand"] == am.FLAGGED for n in ("liegend", "boden"))
                     or self._posture == "zusammengesackt")
+        self._down_position = position
 
         # 3. address
         self._note("spricht die Person an", ADDRESS)
@@ -1022,7 +1117,9 @@ class Healthbot:
         self._check(am.answer(heard))
         self._verdict = am.overall_verdict(self._checks)
 
-        if heard:
+        # only a real answer counts: scraps of talk nearby are no reaction
+        # and must not skip the nudging (robot test 07.12.)
+        if am.understood(heard):
             # the answer to "geht es ihnen gut?" counts now (robot test:
             # "mir geht's gut" changed nothing)
             wellbeing = am.interpret_wellbeing(heard)
@@ -1052,14 +1149,18 @@ class Healthbot:
             reaction = await self._nudge_all()
             self._verdict = am.overall_verdict(self._checks, reaction)
             if reaction:
-                await self._follow_up()
+                await self._follow_up(nudged=True)
                 return
         else:
             self._note("Anstupsen abgeschaltet (config.HEALTH_NUDGE_ACTIVE)")
         await self._help()
 
-    async def _follow_up(self) -> None:
-        """The person reacts -- but do they need help?"""
+    async def _follow_up(self, nudged: bool = False) -> None:
+        """The person reacts -- but do they need help?
+
+        no clear answer from someone lying there: nudge first (unless done
+        already), so every sign is checked before the alarm
+        """
         self._note("Person reagiert, fragt nach", FOLLOW_UP)
         await self._speak(config.HEALTH_QUESTION_HELP)
         heard = await self._listen(config.HEALTH_ANSWER_S, "follow_up")
@@ -1069,6 +1170,15 @@ class Healthbot:
             self._note(f"hört: „{' / '.join(heard)}“ -> {interpretation or 'unklar'}")
         if interpretation == "nein":
             await self._responsive("Person ansprechbar, braucht keine Hilfe")
+            return
+        if interpretation is None and self._down_position and not nudged and config.HEALTH_NUDGE_ACTIVE:
+            self._note("keine klare Antwort und liegt -- stupst erst an")
+            reaction = await self._nudge_all()
+            self._verdict = am.overall_verdict(self._checks, reaction)
+            if reaction:
+                await self._follow_up(nudged=True)
+            else:
+                await self._help()
             return
         # yes, help -- or no/unclear answer: when in doubt get help; a false
         # alarm costs a glance, a missed emergency more
@@ -1110,14 +1220,15 @@ class Healthbot:
             if heard is not None:
                 self._answers.append({"phase": f"nudge_{nr}", "zeit": since, "texte": list(heard)})
             heard = heard or []
-            reaction = moved["zustand"] == am.OK or bool(heard)
+            # scraps of talk nearby are no reaction, see am.understood
+            reaction = moved["zustand"] == am.OK or am.understood(heard)
             result.update({"reaktion": reaction, "bewegung": moved["wert"], "gehoert": heard})
             self._nudges.append(result)
             if reaction:
-                what = f"„{' / '.join(heard)}“" if heard else f"Bewegung {moved['wert']} px"
+                what = f"„{' / '.join(heard)}“" if am.understood(heard) else f"Bewegung {moved['wert']} px"
                 self._note(f"Stups {nr}: Reaktion ({what})")
                 self._check(am.motionless(history))
-                if heard:
+                if am.understood(heard):
                     self._check(am.answer(heard))
                 return True
             self._note(f"Stups {nr}: keine Reaktion")
@@ -1376,10 +1487,11 @@ class Healthbot:
     def _confirm_helper(self, victim, locked: dict | None, good: int) -> tuple[dict | None, int]:
         """One frame of confirming a helper: the person locked on and how many
         frames in a row they passed as helper."""
-        people = self._pose.people() if self._pose is not None else []
-        p = am.track(people, locked) if locked is not None and people else None
+        p = self._follow_track(locked) if locked is not None else None
         if p is None:
-            p = next((q for q in people if self._helper_candidate(q, victim)), None)
+            # tilt camera first, then the wider fixed one
+            p = next((q for q in self._near_people() + self._wide_people()
+                      if self._helper_candidate(q, victim)), None)
             return p, 0 if p is None else 1
         if self._helper_candidate(p, victim):
             return p, good + 1
@@ -1427,8 +1539,11 @@ class Healthbot:
         Walking away (HEALTH_HELPER_AWAY_M further than the nearest so far):
         it follows faster and calls them to stop every
         HEALTH_HELPER_STOP_CALL_S until it is close enough to talk.
-        False if they are lost, no longer look upright or turn out to be in
-        the direction of the person on the floor; then it searches on.
+        Both cameras keep them; False only if they are out of sight for
+        HEALTH_HELPER_LOST_S or lie down (HEALTH_HELPER_DROP_FRAMES frames);
+        then it searches on. An unclear posture from behind or a way past the
+        person on the floor no longer drops them (robot test 07.12.: it drove
+        on to the next search point while the helper was still in view).
         """
         deadline = self._now() + config.HEALTH_HELPER_APPROACH_S
         lost_since: float | None = None
@@ -1442,18 +1557,18 @@ class Healthbot:
         try:
             while self._now() < deadline:
                 now = self._now()
-                people = self._pose.people() if self._pose is not None else []
-                p = am.track(people, helper) if people else None
-                if p is None and lost_since is not None and chasing:
+                p = self._follow_track(helper)
+                if p is None and lost_since is not None:
                     # walking away they leave the picture and come back elsewhere in it
-                    p = next((q for q in people if self._helper_candidate(q, victim)), None)
+                    p = next((q for q in self._near_people() + self._wide_people()
+                              if self._helper_candidate(q, victim)), None)
                 if p is None:
                     lost_since = lost_since if lost_since is not None else now
                     if now - lost_since > config.HEALTH_HELPER_LOST_S:
                         self._note("Helfer aus dem Blick verloren -- sucht weiter")
                         return False
-                    if chasing:
-                        # turn to where they were last seen
+                    if abs(bearing) > config.HEALTH_CENTERED_DEG:
+                        # turn to where they were last seen, they left the picture there
                         self._drive(omega=math.copysign(config.HEALTH_SEARCH_OMEGA, bearing))
                     else:
                         self._watchdog.stop()
@@ -1462,9 +1577,9 @@ class Healthbot:
                 lost_since = None
                 helper = p
                 bearing = float(p["winkel"])
-                bad = 0 if self._looks_like_helper(p, victim) else bad + 1
-                if bad >= config.HEALTH_HELPER_CONFIRM_FRAMES:
-                    self._note("doch kein Helfer (liegt oder Richtung der Person) -- sucht weiter")
+                bad = bad + 1 if am.down(p) else 0
+                if bad >= config.HEALTH_HELPER_DROP_FRAMES:
+                    self._note("doch kein Helfer (liegt) -- sucht weiter")
                     return False
                 d = self._distance(p)
                 if d is not None and d <= config.HEALTH_HELPER_TALK_M:
@@ -1512,7 +1627,8 @@ class Healthbot:
             for avoid_m in (config.HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M, config.HEALTH_HELPER_POINT_FALLBACK_M):
                 points = search.search_points(occ, pose[:2], config.HEALTH_HELPER_POINT_SPACING_M,
                                               config.HEALTH_HELPER_POINT_CLEARANCE_M,
-                                              config.HEALTH_HELPER_POINTS_MAX, avoid=victim, avoid_m=avoid_m)
+                                              config.HEALTH_HELPER_POINTS_MAX, avoid=victim, avoid_m=avoid_m,
+                                              min_clearance=config.HEALTH_HELPER_POINT_MIN_CLEARANCE_M)
                 if points:
                     return list(points)
         if self._origin is not None and pose is not None and math.dist(self._origin[:2], pose[:2]) > 0.5:
@@ -1532,6 +1648,7 @@ class Healthbot:
         self._helper = {"opfer": [round(victim[0], 2), round(victim[1], 2)], "gefunden": False}
         self._note("sucht jemanden, der helfen kann", SEEK_HELP)
         await self._send("warning", "Healthbot: suche jemanden, der helfen kann")
+        self._view = NEAR_VIEW
         self._use_pose(True)
         until = self._now() + config.HEALTH_HELPER_SEARCH_S
         stops = self._helper_stops(victim)

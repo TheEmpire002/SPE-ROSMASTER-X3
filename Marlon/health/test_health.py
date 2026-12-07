@@ -1089,6 +1089,16 @@ class FakeMap:
     width = height = 40
     resolution = 0.1
 
+    def __init__(self) -> None:
+        xs = self.origin[0] + (np.arange(self.width) + 0.5) * self.resolution
+        self.free = np.tile(xs >= 1.5, (self.height, 1))
+        self.occupied = ~self.free
+        self.unknown = np.zeros_like(self.free)
+
+    def world(self, ix, iy):
+        return (self.origin[0] + (np.asarray(ix) + 0.5) * self.resolution,
+                self.origin[1] + (np.asarray(iy) + 0.5) * self.resolution)
+
     def is_free(self, x: float, y: float) -> bool:
         return 1.5 <= x < 4.0 and 0.0 <= y < 4.0
 
@@ -1102,6 +1112,13 @@ class WideMap:
     origin = (-10.0, -10.0)
     width = height = 200
     resolution = 0.1
+
+    def __init__(self) -> None:
+        self.free = np.ones((self.height, self.width), dtype=bool)
+        self.occupied = ~self.free
+        self.unknown = np.zeros_like(self.free)
+
+    world = FakeMap.world
 
     def is_free(self, x: float, y: float) -> bool:
         return -10.0 <= x < 10.0 and -10.0 <= y < 10.0
@@ -1149,7 +1166,9 @@ def test_search() -> None:
           len(pts) == 2 and all(math.dist(p, q) < 1e-9 for p, q in zip(pts, want)), str(pts))
     pts = search.search_points(FakeMap(), (0.25, 0.25), 1.0, 0.3, 50)
     check("search points only where free", len(pts) == 12 and all(p[0] >= 1.5 for p in pts), str(pts))
-    check("search points nearest first", pts and math.dist(pts[0], (1.5, 0.5)) < 1e-9, str(pts[:1]))
+    check("search points nearest first", pts and 1.5 <= pts[0][0] < 2.0 and pts[0][1] < 1.0, str(pts[:1]))
+    check("search points in the middle of their cell, away from the wall",
+          all(p[0] >= 1.8 for p in pts), str(pts))
     check("search points limited", len(search.search_points(FakeMap(), (0.0, 0.0), 1.0, 0.3, 3)) == 3)
     check("no map, no search points", search.search_points(None, (0.0, 0.0), 1.0, 0.3, 5) == [])
     behind = [(-0.7, 0.0), (-0.7, 0.05), (-0.7, -0.05)]

@@ -273,6 +273,13 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     # through the person camera (C270), see docs/interaction.md.
     person_camera = cameras.get(config.PERSON_CAMERA, camera)
     pose = PoseDetection(person_camera, mock=use_mock_camera)
+    # second pose detection through the fixed wide camera, only while the
+    # healthbot searches or checks (healthbot activates it); on the hailo
+    # next to the first one (shared vdevice). not in the simulation: the
+    # simulated person would show up twice
+    wide_camera = cameras.get(config.HEALTH_WIDE_CAMERA) if config.HEALTH_WIDE_CAMERA else None
+    wide_pose = (PoseDetection(wide_camera) if wide_camera is not None and wide_camera is not person_camera
+                 and not use_mock_camera else None)
     # person boxes come from the pose detection on the hailo when it works, hog is the fallback
     people = PersonDetection(person_camera, pose=pose)
     # objects (chair, table, ...) on the hailo through the c270
@@ -325,6 +332,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         Homing(watchdog, odometry, localizer, localization=localization, planner=planner),
         lidar=lidar, pose=pose, voice=voice, speech=speech, mukke=mukke,
         report=hub.broadcast, on_finished=test_runs.save_health_record,
+        wide_pose=wide_pose,
     )
     condition_view = ConditionView(pose, people, healthbot)
     # scenes (lying person) only exist in the simulation: pose and mock lidar
@@ -376,6 +384,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             camera.start()
         people.start()
         pose.start()  # only computes once the interaction runs
+        if wide_pose is not None:
+            wide_pose.start()  # only computes during a healthbot check
         objects.start()  # only computes while the view is open or people are looked for
         if depth is not None:
             depth.start()  # camera stays off until a drive needs it
@@ -481,6 +491,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             scan_odometry.stop("immer")
             people.stop()
             pose.stop()
+            if wide_pose is not None:
+                wide_pose.stop()
             objects.stop()
             map_control.room3d.close()
             camera_tilt.stop()
