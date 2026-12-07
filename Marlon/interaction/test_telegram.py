@@ -110,5 +110,80 @@ class TelegramEndpointTests(unittest.TestCase):
             self.assertEqual((status, body), (400, {"fehler": "Telegram ist nicht erreichbar"}))
 
 
+class TelegramBotTests(unittest.TestCase):
+    def setUp(self):
+        telegram.set_notifications_paused(False)
+
+    def tearDown(self):
+        telegram.set_notifications_paused(False)
+
+    def test_pause_resume_and_chat_authorization(self):
+        async def on_command(name, args):
+            return None
+
+        async def on_status():
+            return "Roboter bereit"
+
+        async def on_photo():
+            return None
+
+        bot = telegram.TelegramBot(on_command, on_status, on_photo)
+
+        with patch("rosmaster_assist.telegram.send_message") as send_message:
+            asyncio.run(bot._handle_update("-42", {
+                "message": {"chat": {"id": -42}, "text": "/pause"}
+            }))
+            self.assertTrue(telegram.notifications_paused())
+            send_message.assert_called_once_with("Telegram-Meldungen pausiert.")
+
+            send_message.reset_mock()
+            asyncio.run(bot._handle_update("-42", {
+                "message": {"chat": {"id": -42}, "text": "/resume"}
+            }))
+            self.assertFalse(telegram.notifications_paused())
+            send_message.assert_called_once_with("Telegram-Meldungen fortgesetzt.")
+
+            send_message.reset_mock()
+            asyncio.run(bot._handle_update("-42", {
+                "message": {"chat": {"id": -99}, "text": "/stop"}
+            }))
+            send_message.assert_not_called()
+
+    def test_photo_upload_and_command_dispatch(self):
+        async def on_command(name, args):
+            self.assertEqual(name, "/stop")
+            self.assertEqual(args, "")
+            return "Stopp ausgeführt."
+
+        async def on_status():
+            return "Roboter bereit"
+
+        async def on_photo():
+            return b"jpeg-data", "image/jpeg"
+
+        bot = telegram.TelegramBot(on_command, on_status, on_photo)
+
+        with patch("rosmaster_assist.telegram.send_photo") as send_photo:
+            asyncio.run(bot._handle_update("-42", {
+                "message": {"chat": {"id": -42}, "text": "/photo"}
+            }))
+            send_photo.assert_called_once_with(b"jpeg-data", "image/jpeg")
+
+        with patch("rosmaster_assist.telegram.send_message") as send_message:
+            asyncio.run(bot._handle_update("-42", {
+                "message": {"chat": {"id": -42}, "text": "/stop"}
+            }))
+            send_message.assert_called_once_with("Stopp ausgeführt.")
+
+    def test_notification_gate(self):
+        with patch("rosmaster_assist.telegram.send_message") as send_message:
+            telegram.set_notifications_paused(True)
+            telegram.send_notification("Status")
+            send_message.assert_not_called()
+            telegram.set_notifications_paused(False)
+            telegram.send_notification("Status")
+            send_message.assert_called_once_with("Status")
+
+
 if __name__ == "__main__":
     unittest.main()

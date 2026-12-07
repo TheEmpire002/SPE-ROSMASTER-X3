@@ -11,6 +11,8 @@ from pathlib import Path
 TELEGRAM_SECRETS_PATH = Path(__file__).resolve().parents[2] / "telegram-secrets.json"
 TELEGRAM_TIMEOUT_S = 5.0
 TELEGRAM_MAX_MESSAGE_UTF16 = 4096
+TELEGRAM_POLL_TIMEOUT_S = 25
+TELEGRAM_POLL_ERROR_DELAY_S = 5.0
 
 # --- Serial connection to the expansion board --------------------------------
 

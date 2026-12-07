@@ -1108,15 +1108,39 @@ units. Success is `{"ok": true}`; invalid input, missing configuration or
 delivery errors return HTTP 400 with `{"fehler": "..."}`. Requests must
 use `Content-Type: application/json`, otherwise the server returns 415.
 
+The server also polls Telegram for commands. It accepts commands only from
+`TELEGRAM_CHAT_ID`; messages from every other chat are ignored.
+
+| Command                | Action                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------- |
+| `/help`                | show the available commands                                                     |
+| `/status`              | report connection, active robot behavior, music and Telegram notification state |
+| `/photo`               | send the latest image from the default camera                                   |
+| `/pause`               | stop sending automatic Telegram status notifications                            |
+| `/resume`              | resume automatic Telegram status notifications                                  |
+| `/stop`                | execute the existing immediate-stop behavior                                    |
+| `/follow_pause`        | pause following and keep the target remembered                                  |
+| `/follow_resume`       | continue following the remembered target                                        |
+| `/follow_stop`         | stop following and release the target                                           |
+| `/play <YouTube-Link>` | play a YouTube link through MUKKE                                               |
+| `/music_pause`         | toggle MUKKE pause                                                              |
+| `/music_stop`          | stop MUKKE                                                                      |
+| `/music_status`        | report the current MUKKE state                                                  |
+
+`/pause` and `/resume` affect Telegram notification delivery only. They do
+not stop motors or change an active drive. `/stop` remains the real emergency
+stop. `/photo` returns a Telegram photo when the default camera has a frame;
+otherwise it returns „Noch kein aktuelles Kamerabild“.
+
 Setup on the Pi:
 
 1. Create a bot with BotFather and start a private chat with it (or add it
    to the desired group). Obtain that chat's ID using Telegram's Bot API.
 2. Install the project dependencies, including `telegramify-markdown`, with
-  `robot/.venv/bin/pip install -e robot`. A newly created virtual environment
-  installs these automatically on the next `python main.py` start. Existing
-  environments are not reinstalled automatically; use the command above
-  when adding Telegram to an older environment.
+   `robot/.venv/bin/pip install -e robot`. A newly created virtual environment
+   installs these automatically on the next `python main.py` start. Existing
+   environments are not reinstalled automatically; use the command above
+   when adding Telegram to an older environment.
 3. Copy `robot/telegram-secrets.example.json` to
    `robot/telegram-secrets.json` **on the Pi** and fill in `bot_token` and
    `chat_id`. Restrict access with `chmod 600 robot/telegram-secrets.json`.

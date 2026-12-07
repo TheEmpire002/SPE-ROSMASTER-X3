@@ -926,6 +926,16 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 
 ---
 
+### 03.12.2026 – Bidirectional Telegram control (Copilot)
+
+- **What:** Extended the fixed-chat Telegram integration with background `getUpdates` polling and commands for status, photo, notification pause/resume, emergency stop, follow pause/resume/stop, and MUKKE YouTube playback.
+- **Why:** The operator should be able to read the robot's current state and control common behaviors remotely without opening the web app.
+- **Changes:** `telegram.py` now owns polling, fixed-chat authorization, photo upload and notification gating; `api/server.py` dispatches Telegram commands through existing `_issue_command`, interaction, MUKKE and camera services; `config.py` contains polling timing. Telegram pause/resume intentionally affects notifications only, not motors or the active robot job.
+- **Tests:** Existing and new mocked Telegram tests cover sending, Markdown, credentials, HTTP endpoint validation, authorized updates, pause/resume, notification gating, photo upload and command dispatch.
+- **Open:** Live Telegram command polling and `/photo` still need verification on the real Pi with valid bot credentials and an active camera.
+
+---
+
 ### 23.11.2026 – Telegram messaging (Copilot)
 
 - **What:** Added a fixed-chat Telegram sender, an HTTP endpoint and a web dialog for typed messages and Markdown files.

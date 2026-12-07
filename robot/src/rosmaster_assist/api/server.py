@@ -33,7 +33,7 @@ from .. import telegram
 from ..recording import Recorder
 from ..diagnostics import Diagnostics, LogBuffer
 from ..drive.base import DriveBase
-from ..audio.mukke import Mukke, MukkeError
+from ..audio.mukke import Mukke, MukkeError, check_link
 from ..interaction import speech as sp
 from ..interaction import behavior as vh
 from ..interaction.speech import SpeechRecognition
@@ -139,6 +139,12 @@ class ConnectionHub:
         up the status loop and thereby all other clients -- the app froze,
         and it looked like a crash.
         """
+        if message.get("type") == "alert" and isinstance(message.get("text"), str):
+            try:
+                await asyncio.to_thread(telegram.send_notification, message["text"])
+            except telegram.TelegramError:
+                pass
+
         async with self._lock:
             targets = list(self._clients)
         if not targets:
@@ -357,6 +363,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         diagnostics.start()
         asyncio.get_running_loop().set_exception_handler(diagnostics.loop_error)
 
+        telegram_task = asyncio.create_task(telegram_bot.run())
+        diagnostics.watch_task(telegram_task, "Telegram", endless=True)
         status_task = asyncio.create_task(
             _status_loop(
                 hub, watchdog, driver, odometry, homing, localizer, guard,
@@ -401,6 +409,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                 rec_task.cancel()
             # Order matters: first end status messages, then the watchdog
             # (which stops the robot), then disconnect the hardware.
+            telegram_task.cancel()
+            await telegram_bot.stop()
             status_task.cancel()
             odo_task.cancel()
             match_task.cancel()
@@ -1271,6 +1281,82 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             except MukkeError as exc:
                 await hub.broadcast(alert_message("warning", str(exc)))
                 voice.say("Das geht gerade nicht.")
+
+    async def _telegram_status() -> str:
+        activities = []
+        if homing.active:
+            activities.append("Heim- oder Zielfahrt")
+        if explorer is not None and explorer.active:
+            activities.append("autonomes Fahren")
+        if interaction is not None and interaction.active:
+            activities.append("Interaktion")
+        if maneuver is not None and maneuver.active:
+            activities.append("Manöver")
+        music = await asyncio.to_thread(mukke.status)
+        if music.get("laeuft"):
+            title = music.get("titel") or "YouTube-Musik"
+            activities.append(f"Musik: {title}")
+        activity = ", ".join(activities) if activities else "ruht"
+        connection = "verbunden" if driver.connected else "nicht verbunden"
+        paused = "Meldungen pausiert" if telegram.notifications_paused() else "Meldungen aktiv"
+        return f"Roboter {connection}; aktiv: {activity}; {paused}."
+
+    async def _telegram_photo() -> tuple[bytes, str] | None:
+        if camera is None:
+            return None
+        frame = camera.latest()
+        return frame if frame is not None else None
+
+    async def _telegram_command(name: str, args: str) -> str | None:
+        if name == "/stop":
+            accepted = await _issue_command("stop")
+            return "Not-Stopp ausgeführt." if accepted else "Stopp konnte nicht ausgeführt werden."
+        if name in ("/follow_pause", "/follow_resume", "/follow_stop"):
+            kind = name.removeprefix("/")
+            accepted = await _issue_command(kind)
+            if accepted:
+                return {
+                    "/follow_pause": "Folgen pausiert.",
+                    "/follow_resume": "Folgen fortgesetzt.",
+                    "/follow_stop": "Folgen beendet.",
+                }[name]
+            return "Folgensteuerung geht gerade nicht."
+        if name == "/play":
+            if not args:
+                return "Bitte einen YouTube-Link angeben: /play <Link>"
+            try:
+                url = await asyncio.to_thread(check_link, args)
+                await asyncio.to_thread(mukke.play, url)
+                return "Musik wird abgespielt."
+            except MukkeError as exc:
+                return str(exc)
+        if name == "/music_pause":
+            try:
+                await asyncio.to_thread(mukke.toggle_pause)
+                return "Musik umgeschaltet."
+            except MukkeError as exc:
+                return str(exc)
+        if name == "/music_stop":
+            try:
+                await asyncio.to_thread(mukke.stop)
+                return "Musik gestoppt."
+            except MukkeError as exc:
+                return str(exc)
+        if name == "/music_status":
+            music = await asyncio.to_thread(mukke.status)
+            if music.get("laeuft"):
+                title = music.get("titel") or "YouTube-Musik"
+                return f"Musik läuft: {title}."
+            if music.get("pausiert"):
+                return "Musik ist pausiert."
+            return "Musik läuft nicht."
+        return "Unbekannter Befehl. /help zeigt alle Befehle."
+
+    telegram_bot = telegram.TelegramBot(
+        on_command=_telegram_command,
+        on_status=_telegram_status,
+        on_photo=_telegram_photo,
+    )
 
     # Serve the web app directly so one address is enough.
     if WEBAPP_DIR.is_dir():
