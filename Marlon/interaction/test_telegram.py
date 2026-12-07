@@ -6,6 +6,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -17,6 +18,11 @@ from rosmaster_assist import telegram  # noqa: E402
 
 class TelegramTests(unittest.TestCase):
     def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        state = patch.object(telegram.config, "TELEGRAM_STATE_PATH", pathlib.Path(self.directory.name) / "state.json")
+        state.start()
+        self.addCleanup(state.stop)
         self.environment = patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "123:secret", "TELEGRAM_CHAT_ID": "-42"})
         self.environment.start()
         self.addCleanup(self.environment.stop)
@@ -60,6 +66,30 @@ class TelegramTests(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True), self.assertRaises(telegram.TelegramError):
             telegram.send_message("Hallo")
 
+    def test_allowed_users_are_explicit_and_validated(self):
+        with patch.dict("os.environ", {"TELEGRAM_ALLOWED_USER_IDS": "123, 456"}):
+            self.assertEqual(telegram._allowed_users(), {123, 456})
+        with patch.dict("os.environ", {"TELEGRAM_ALLOWED_USER_IDS": ""}):
+            self.assertEqual(telegram._allowed_users(), set())
+        with patch.dict("os.environ", {"TELEGRAM_ALLOWED_USER_IDS": "123,invalid"}):
+            with self.assertRaises(telegram.TelegramError):
+                telegram._allowed_users()
+
+    @patch("rosmaster_assist.telegram.urlopen")
+    def test_paused_messages_are_not_sent(self, open_url):
+        telegram._write_state({"paused": True, "offset": 12})
+        with self.assertRaisesRegex(telegram.TelegramError, "pausiert"):
+            telegram.send_message("Hallo")
+        open_url.assert_not_called()
+        self.assertEqual(telegram._read_state(), {"paused": True, "offset": 12})
+
+    @patch("rosmaster_assist.telegram.urlopen")
+    def test_invalid_state_does_not_send(self, open_url):
+        telegram.config.TELEGRAM_STATE_PATH.write_text("invalid", encoding="utf-8")
+        with self.assertRaises(telegram.TelegramError):
+            telegram.send_message("Hallo")
+        open_url.assert_not_called()
+
     def test_credentials_file_and_environment_override(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "secrets.json"
@@ -68,6 +98,84 @@ class TelegramTests(unittest.TestCase):
                 with patch.dict("os.environ", {}, clear=True):
                     self.assertEqual(telegram._credentials(), ("123:file", "-99"))
                 self.assertEqual(telegram._credentials(), ("123:secret", "-42"))
+
+
+class TelegramCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        state = patch.object(telegram.config, "TELEGRAM_STATE_PATH", pathlib.Path(self.directory.name) / "state.json")
+        state.start()
+        self.addCleanup(state.stop)
+        self.service = telegram.CommandService()
+        self.service._username = "testbot"
+
+    @staticmethod
+    def update(number, text, chat=-42, user=123, is_bot=False):
+        return {"update_id": number, "message": {
+            "chat": {"id": chat}, "from": {"id": user, "is_bot": is_bot}, "text": text,
+        }}
+
+    @patch("rosmaster_assist.telegram._send_message")
+    def test_authorized_commands_persist_and_reply_while_paused(self, send):
+        self.service._handle_update(self.update(1, "/pause@testbot"), "555", "-42", {123})
+        self.assertTrue(telegram._read_state()["paused"])
+        with self.assertRaisesRegex(telegram.TelegramError, "pausiert"):
+            telegram.send_message("Hallo")
+        self.service._handle_update(self.update(2, "/status"), "555", "-42", {123})
+        self.assertIn("pausiert", send.call_args.args[0])
+        self.service._handle_update(self.update(3, "/resume"), "555", "-42", {123})
+        self.assertFalse(telegram._read_state()["paused"])
+        self.assertEqual(telegram._read_state()["offset"], 4)
+        self.assertEqual(send.call_count, 3)
+        self.service._handle_update(self.update(1, "/pause"), "555", "-42", {123})
+        self.assertFalse(telegram._read_state()["paused"])
+
+    @patch("rosmaster_assist.telegram._send_message")
+    def test_other_users_chats_bots_and_bot_mentions_are_ignored(self, send):
+        updates = [self.update(1, "/pause", user=456), self.update(2, "/pause", chat=-99),
+                   self.update(3, "/pause@otherbot"), self.update(4, "/pause", is_bot=True)]
+        for update in updates:
+            self.service._handle_update(update, "555", "-42", {123})
+        self.assertFalse(telegram._read_state()["paused"])
+        self.assertEqual(telegram._read_state()["offset"], 5)
+        send.assert_not_called()
+
+    @patch("rosmaster_assist.telegram._send_message")
+    @patch("rosmaster_assist.telegram._request")
+    def test_poll_uses_allowlist_and_persists_offset(self, request, send):
+        request.side_effect = [
+            {"result": {"username": "TestBot"}},
+            {"result": [self.update(23, "/pause")]},
+            {"result": []},
+        ]
+        with patch("rosmaster_assist.telegram._credentials", return_value=("555:secret", "-42")):
+            with patch("rosmaster_assist.telegram._allowed_users", return_value={123}):
+                self.service._poll()
+                self.service._poll()
+        self.assertEqual(request.call_args.args, ("getUpdates", {
+            "offset": 24, "timeout": 0, "allowed_updates": ["message"],
+        }))
+        self.assertTrue(telegram._read_state()["paused"])
+        send.assert_called_once()
+
+    @patch("rosmaster_assist.telegram._request")
+    def test_no_allowed_users_does_not_consume_updates(self, request):
+        with patch("rosmaster_assist.telegram._credentials", return_value=("555:secret", "-42")):
+            with patch("rosmaster_assist.telegram._allowed_users", return_value=set()):
+                self.service._poll()
+        request.assert_not_called()
+
+    def test_receiver_runs_and_stops_in_background(self):
+        polled = threading.Event()
+        with patch("rosmaster_assist.telegram._allowed_users", return_value={123}):
+            with patch.object(self.service, "_poll", side_effect=polled.set):
+                self.service.start()
+                try:
+                    self.assertTrue(polled.wait(2.0))
+                finally:
+                    self.service.stop()
+        self.assertIsNone(self.service._thread)
 
 
 class TelegramEndpointTests(unittest.TestCase):
@@ -110,79 +218,70 @@ class TelegramEndpointTests(unittest.TestCase):
             self.assertEqual((status, body), (400, {"fehler": "Telegram ist nicht erreichbar"}))
 
 
-class TelegramBotTests(unittest.TestCase):
+class TelegramCommandTests(unittest.TestCase):
     def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.state = pathlib.Path(self.directory.name) / "telegram-state.json"
+        self.state_patch = patch.object(telegram.config, "TELEGRAM_STATE_PATH", self.state)
+        self.state_patch.start()
         telegram.set_notifications_paused(False)
 
     def tearDown(self):
         telegram.set_notifications_paused(False)
+        self.state_patch.stop()
+        self.directory.cleanup()
 
-    def test_pause_resume_and_chat_authorization(self):
-        async def on_command(name, args):
-            return None
-
-        async def on_status():
-            return "Roboter bereit"
-
-        async def on_photo():
-            return None
-
-        bot = telegram.TelegramBot(on_command, on_status, on_photo)
-
-        with patch("rosmaster_assist.telegram.send_message") as send_message:
-            asyncio.run(bot._handle_update("-42", {
-                "message": {"chat": {"id": -42}, "text": "/pause"}
-            }))
-            self.assertTrue(telegram.notifications_paused())
-            send_message.assert_called_once_with("Telegram-Meldungen pausiert.")
-
-            send_message.reset_mock()
-            asyncio.run(bot._handle_update("-42", {
-                "message": {"chat": {"id": -42}, "text": "/resume"}
-            }))
-            self.assertFalse(telegram.notifications_paused())
-            send_message.assert_called_once_with("Telegram-Meldungen fortgesetzt.")
-
-            send_message.reset_mock()
-            asyncio.run(bot._handle_update("-42", {
-                "message": {"chat": {"id": -99}, "text": "/stop"}
-            }))
-            send_message.assert_not_called()
-
-    def test_photo_upload_and_command_dispatch(self):
-        async def on_command(name, args):
-            self.assertEqual(name, "/stop")
-            self.assertEqual(args, "")
-            return "Stopp ausgeführt."
-
-        async def on_status():
-            return "Roboter bereit"
-
-        async def on_photo():
-            return b"jpeg-data", "image/jpeg"
-
-        bot = telegram.TelegramBot(on_command, on_status, on_photo)
-
-        with patch("rosmaster_assist.telegram.send_photo") as send_photo:
-            asyncio.run(bot._handle_update("-42", {
-                "message": {"chat": {"id": -42}, "text": "/photo"}
-            }))
-            send_photo.assert_called_once_with(b"jpeg-data", "image/jpeg")
-
-        with patch("rosmaster_assist.telegram.send_message") as send_message:
-            asyncio.run(bot._handle_update("-42", {
-                "message": {"chat": {"id": -42}, "text": "/stop"}
-            }))
-            send_message.assert_called_once_with("Stopp ausgeführt.")
-
-    def test_notification_gate(self):
-        with patch("rosmaster_assist.telegram.send_message") as send_message:
+    def test_notification_gate_and_persisted_pause(self):
+        with patch("rosmaster_assist.telegram._send_message") as send_message:
             telegram.set_notifications_paused(True)
             telegram.send_notification("Status")
             send_message.assert_not_called()
+            self.assertTrue(telegram.notifications_paused())
+
             telegram.set_notifications_paused(False)
             telegram.send_notification("Status")
             send_message.assert_called_once_with("Status")
+            self.assertFalse(telegram.notifications_paused())
+
+    def test_command_service_pause_and_resume(self):
+        service = telegram.CommandService()
+        pause_update = {
+            "update_id": 7,
+            "message": {
+                "chat": {"id": -42},
+                "from": {"id": 99},
+                "text": "/pause",
+            },
+        }
+        with patch("rosmaster_assist.telegram._send_message"):
+            service._handle_update(pause_update, "123", "-42", {99})
+        self.assertTrue(telegram.notifications_paused())
+
+        resume_update = {
+            "update_id": 8,
+            "message": {
+                "chat": {"id": -42},
+                "from": {"id": 99},
+                "text": "/resume",
+            },
+        }
+        with patch("rosmaster_assist.telegram._send_message"):
+            service._handle_update(resume_update, "123", "-42", {99})
+        self.assertFalse(telegram.notifications_paused())
+
+    def test_authorized_user_is_required(self):
+        service = telegram.CommandService()
+        update = {
+            "update_id": 8,
+            "message": {
+                "chat": {"id": -42},
+                "from": {"id": 100},
+                "text": "/stop",
+            },
+        }
+        with patch("rosmaster_assist.telegram._send_message") as send_message:
+            service._handle_update(update, "123", "-42", {99})
+            send_message.assert_not_called()
 
 
 if __name__ == "__main__":

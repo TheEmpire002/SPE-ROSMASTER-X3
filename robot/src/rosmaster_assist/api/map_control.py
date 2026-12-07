@@ -61,6 +61,9 @@ class MapControl:
         self._interrupted: float | None = None   # driver gone during the mapping drive
         self._frontiers: list[list[float]] = []
         self._frontiers_time = 0.0
+        # further cancel(reason) callbacks this module does not know, e.g. the healthbot
+        self.also_cancel: list = []
+
         # always-on mapping
         self._mapper = live_mapper
         self._store = live_store
@@ -88,6 +91,10 @@ class MapControl:
         # photos with position (mapping/photos.py) and panoramas, set by the server
         self.photos = None
         self.panorama = None
+        # depth blocks in the map frame (mapping/room3d.py), set by the server
+        self.room3d = None
+        # drives by itself until a share of the walls is in 3d (mapping/coverage_scan.py)
+        self.scan = None
 
     # --- 1. Mapping drive (interface as before for mapping/web.py) --------------------
 
@@ -131,13 +138,36 @@ class MapControl:
         self.stop("Panorama gestartet")
         return self.panorama.start(camera, tilt_deg)
 
+    def cancel_scan(self, reason: str) -> None:
+        if self.scan is not None:
+            self.scan.cancel(reason)
+
+    def start_scan(self, goal_pct: float, max_minutes: float | None = None,
+                   raw: bool = False) -> str | None:
+        """Scan the map in 3d by itself until ``goal_pct`` of the walls are seen."""
+        if self.scan is None:
+            return "3D-Scan ist nicht eingerichtet"
+        if self.scan.active:
+            return "3D-Scan läuft schon"
+        if not self._driver.connected:
+            return "Keine Verbindung zum Antrieb"
+        self._cancel_others("3D-Scan gestartet")
+        self.stop("3D-Scan gestartet")
+        error = self.scan.start(goal_pct, max_minutes, raw)
+        if error is None:
+            self._report("info", f"3D-Scan gestartet: bis {goal_pct:.0f} % der Wände")
+        return error
+
     def _cancel_others(self, reason: str) -> None:
         """Only one program steers."""
+        self.cancel_scan(reason)
         self.cancel_panorama(reason)
         self._homing.cancel(reason)
         self._explorer.cancel(reason)
         self._interaction.cancel(reason)
         self._maneuver.cancel(reason)
+        for cancel in self.also_cancel:
+            cancel(reason)
 
     def start(self, resume: bool = False) -> str | None:
         if self.active:
@@ -159,6 +189,7 @@ class MapControl:
     def stop(self, reason: str) -> None:
         self._interrupted = None
         self.cancel_panorama(reason)
+        self.cancel_scan(reason)
         if self.active:
             self._explorer.cancel(reason)
             self._watchdog.stop()
@@ -183,7 +214,8 @@ class MapControl:
         """
         if not self.nobody_watching():
             return
-        if not (self.active or self._homing.active or self._interrupted is not None):
+        scanning = self.scan is not None and self.scan.active
+        if not (self.active or self._homing.active or scanning or self._interrupted is not None):
             return
         if self._watcher_task is not None and not self._watcher_task.done():
             return
@@ -258,6 +290,7 @@ class MapControl:
         return None
 
     def goal_stop(self, reason: str = "vom Nutzer abgebrochen") -> None:
+        self.cancel_scan(reason)
         self._homing.cancel(reason)
         self._watchdog.stop()
 
@@ -519,6 +552,8 @@ class MapControl:
             "anker": {k: [round(v, 3) for v in a["pose"]] for k, a in self.crumbs.anchors.items()},
             "fotos": self.photos.brief() if self.photos is not None else None,
             "panorama": self.panorama.state() if self.panorama is not None else None,
+            "raum3d": self.room3d.brief() if self.room3d is not None else None,
+            "raumscan": self.scan.state() if self.scan is not None else None,
         }
 
     def state_brief(self) -> dict[str, Any] | None:
@@ -567,8 +602,8 @@ class MapControl:
                 occ_map = self._localization.occ_map
                 if occ_map is not None:
                     await asyncio.to_thread(self._track)
-                    if self.photos is not None:
-                        self.photos.tick()
+                    if self.room3d is not None:
+                        await asyncio.to_thread(self.room3d.tick)
                     if self.pages > 0 and time.monotonic() - self._frontiers_time > 5.0:
                         self._frontiers_time = time.monotonic()
                         self._frontiers = await asyncio.to_thread(frontiers_for_display, occ_map)

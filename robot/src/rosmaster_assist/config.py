@@ -13,6 +13,11 @@ TELEGRAM_TIMEOUT_S = 5.0
 TELEGRAM_MAX_MESSAGE_UTF16 = 4096
 TELEGRAM_POLL_TIMEOUT_S = 25
 TELEGRAM_POLL_ERROR_DELAY_S = 5.0
+TELEGRAM_STATE_PATH = Path.home() / ".rosmaster" / "telegram-state.json"
+TELEGRAM_COMMAND_POLL_S = 2.0
+TELEGRAM_PAUSE_COMMAND = "/pause"
+TELEGRAM_RESUME_COMMAND = "/resume"
+TELEGRAM_STATUS_COMMAND = "/status"
 
 # --- Serial connection to the expansion board --------------------------------
 
@@ -369,9 +374,12 @@ NAV_PLAN_RESOLUTION_M = 0.1
 # the robot diagonal (0.21 m) plus margin. A passage therefore needs 0.5 m.
 NAV_SAFETY_M = 0.25
 # Up to this distance (m) being close to a wall costs extra -- so paths run
-# through the middle of a door and not along its edge.
+# through the middle of a door and not along its edge. at most 1 + this times
+# the normal price per cell; 3 made doorways and spots among chair legs so dear
+# that the planner drove around (checked 24.11. on first_big_map: up to 40 %
+# longer routes); at 1.5 they take the short way and keep >= 0.32 m in 90 %
 NAV_PREFERRED_DISTANCE_M = 0.5
-NAV_WALL_COST = 3.0
+NAV_WALL_COST = 1.5
 # If the goal lies in a wall or too close to one, it is moved up to this far
 # (m) to the nearest drivable spot.
 NAV_GOAL_SNAP_M = 0.6
@@ -698,7 +706,9 @@ DEPTH_HZ = 8.0
 # camera above the floor, forward offset, downward tilt. Measure on the
 # robot -- the floor detection compensates for rough errors as long as it
 # sees the floor.
-DEPTH_CAMERA_HEIGHT_M = 0.22
+# measured 24.11.2026: 14 cm high, set level (was ~10 deg down before). the
+# dark floor in the lab returns no depth, so these values are what counts
+DEPTH_CAMERA_HEIGHT_M = 0.14
 DEPTH_CAMERA_FORWARD_M = 0.05
 DEPTH_CAMERA_TILT_DEG = 0.0
 # Only this range in front of the robot is evaluated (m). Below ~0.6 m the
@@ -1203,27 +1213,57 @@ PERSON_MIN_SCORE = 0.5
 # from CAMERA_ROLES, detection uses the default camera.
 PERSON_CAMERA = "personen"
 
+# --- Object detection (sensors/objects.py) -----------------------------------------
+# yolo with 80 coco classes on the hailo, through the logitech c270 (it
+# sits on the tilt servo, so it can look down at things on the floor);
+# names lidar obstacles in their direction (chair, table, sofa, ...) and
+# draws boxes into the object view of the app (/objekte/stream)
+OBJECTS_ENABLED = True
+OBJECTS_HEF = "/usr/share/hailo-models/yolov8m_h10.hef"
+OBJECTS_CAMERA = "personen"
+# detections per second while someone needs it, the pose detection shares the chip
+# (one detection takes about 27 ms on the hailo-10h)
+OBJECTS_HZ = 10.0
+# frames per second of the object view; it shows the live image with the
+# latest boxes, so it does not wait for the detection
+OBJECTS_STREAM_FPS = 15.0
+# boxes below this confidence are dropped (0..1); low values bring ghosts,
+# high ones miss chairs seen from the side
+OBJECTS_MIN_SCORE = 0.4
+# images older than this (s) are not computed, the box would be off
+OBJECTS_MAX_FRAME_AGE_S = 0.5
+# results older than this (s) no longer count, the object may be gone
+OBJECTS_MAX_AGE_S = 1.0
+# pause before a failed hailo is reopened (s)
+OBJECTS_REOPEN_S = 2.0
+# how often the idle thread checks whether someone needs it (s)
+OBJECTS_IDLE_POLL_S = 0.5
+# boxes narrower or lower than this share of the image are dropped
+OBJECTS_MIN_BOX = 0.01
+# snapshot view (safari): detection stays on this long after the last one (s)
+OBJECTS_SNAPSHOT_HOLD_S = 10.0
+# keep the model open on the chip between uses (faster start, a bit of power)
+OBJECTS_KEEP_WARM = False
+# also run while the person detection runs (driving), to name obstacles
+OBJECTS_WITH_PEOPLE = True
+# a lidar obstacle takes the name of a box up to this far (deg) outside it
+OBJECTS_ANGLE_MARGIN_DEG = 3.0
+
+# Where the person boxes come from (sensors/people.py):
+# "auto" -- from the pose detection on the Hailo AI chip while it works,
+#           otherwise from HOG. Relieves the CPU, and YOLO also finds people
+#           who sit, lie or are seen from the side.
+# "hog"  -- always OpenCV HOG on the CPU (as before 23.11.2026).
+PERSON_DETECT_BACKEND = "auto"
+
 # --- Photos on the map --------------------------------------------------------------
-# details in mapping/photos.py: while the pose in a map is confident the robot
-# takes photos and stores them with position and heading beside the map
+# details in mapping/photos.py: "Foto hier" on /map stores a photo with position
+# and heading beside the map (no automatic photos any more, removed 24.11.2026)
 MAP_PHOTO_ENABLED = True
-# take photos by itself while driving (otherwise only "Foto hier" on /map)
-MAP_PHOTO_AUTO = True
 # forward camera with the wide view; falls back to the default camera
 MAP_PHOTO_CAMERA = "orientierung"
-# a new photo after moving this far (m) or turning this much (deg)
-MAP_PHOTO_EVERY_M = 1.0
-MAP_PHOTO_EVERY_DEG = 45.0
-# no photo if one exists this close (m) looking within this angle (deg)
-MAP_PHOTO_SIMILAR_M = 0.5
-MAP_PHOTO_SIMILAR_DEG = 30.0
-# turning faster than this (rad/s) blurs the picture: wait
-MAP_PHOTO_MAX_OMEGA = 0.4
 # camera images older than this (s) do not belong to the pose any more
 MAP_PHOTO_FRAME_MAX_AGE_S = 0.3
-MAP_PHOTO_MIN_INTERVAL_S = 1.0
-# auto photos per map at most (about 40 kB each)
-MAP_PHOTO_MAX = 500
 
 # all-round panorama at a point (mapping/panorama.py): shots per turn (the
 # orbbec sees 66 deg, so 12 shots of 30 deg overlap by a third), rest after
@@ -1252,6 +1292,116 @@ PANORAMA_CAMERA = "orientierung"
 PANORAMA_TILT_DEG = 15.0
 # time for the tilt servo to reach its angle before the first shot (s)
 PANORAMA_TILT_WAIT_S = 1.0
+
+# --- 3D map (mapping/room3d.py) ----------------------------------------------------
+# depth images counted into blocks in the map frame while the pose is confident;
+# shown on /map as a 3d view, stored per map as <name>_3d.npz
+MAP3D_ENABLED = True
+# record from the start (keeps the depth camera on, its projector draws current
+# on the usb hub); otherwise switched on with „3D aufnehmen“ on /map
+MAP3D_RECORD = False
+# also grow while someone else has the depth camera on (autonomous driving,
+# mapping drive), without „3D aufnehmen“
+MAP3D_WHEN_DEPTH_ON = True
+# block edge (m); smaller = finer but more noise and memory (test branch: 3 cm,
+# drawn as round discs along the surface)
+MAP3D_VOXEL_M = 0.03
+# depth images per second that go into the map (> 0; the camera evaluates DEPTH_HZ)
+MAP3D_HZ = 2.0
+# use every n-th pixel of the depth image; 2 gives about 1 point per block at 3 m
+MAP3D_PIXEL_STEP = 2
+# measuring range used (m): closer the astra sees nothing, farther it gets noisy
+MAP3D_MIN_M = 0.5
+MAP3D_MAX_M = 3.0
+# heights kept (m above the floor): the floor itself, up to below the ceiling
+MAP3D_MIN_HEIGHT_M = -0.03
+MAP3D_MAX_HEIGHT_M = 2.2
+# a block is shown once this many images saw it; filters single noisy pixels
+MAP3D_MIN_HITS = 3
+# no images while turning faster than this (rad/s): walls would smear
+MAP3D_MAX_OMEGA = 0.35
+# depth images older than this (s) are skipped, the pose no longer fits
+MAP3D_MAX_FRAME_AGE_S = 0.3
+# upper limit of blocks per map (memory on the pi, size of the download)
+MAP3D_MAX_VOXELS = 800_000
+# write the file at most this often while recording (s), and on shutdown
+MAP3D_SAVE_S = 30.0
+# colour for the blocks: the orbbec's own colour image, it is lined up with the
+# depth image like the overlay view (DEPTH_OVERLAY_SHIFT_PX / ZOOM); None = no colour
+MAP3D_COLOR_CAMERA = "orientierung"
+# colour and depth image at most this far apart in time (s), else no colour
+MAP3D_COLOR_MAX_DT_S = 0.15
+# a block's colour averages over about this many images (light, auto exposure)
+MAP3D_COLOR_AVG_N = 8
+# no surface direction across depth jumps larger than this per pixel step (m):
+# that is an edge or a gap, not a surface
+MAP3D_NORMAL_MAX_JUMP_M = 0.04
+# raw recording for the surface model (scripts/build_mesh.py): images per
+# session at most (about 100 kB each with colour), and images waiting for the sd card
+MAP3D_RAW_MAX_FRAMES = 3000
+MAP3D_RAW_QUEUE = 20
+# on shutdown wait this long (s) for queued raw images to be written
+MAP3D_RAW_DRAIN_S = 3.0
+# live stream to a pc (scripts/build_mesh.py --live): images waiting per pc,
+# and how often (s) a status line is sent while no image comes
+MAP3D_LIVE_QUEUE = 8
+MAP3D_LIVE_STATUS_S = 2.0
+# the stream waits at most this long (s) for an image before looking again
+MAP3D_LIVE_WAIT_S = 0.5
+
+# --- 3D scan: drives through a known map until a share of its walls is in the
+# 3d map (mapping/coverage_scan.py) ---
+# share (%) the /map page suggests, and the time limit (min): default and most
+COVERAGE_DEFAULT_PCT = 80.0
+COVERAGE_MAX_MIN = 20.0
+COVERAGE_MAX_MIN_LIMIT = 120.0
+# free passages narrower than this (m) are cut off: lidar streaks through doors
+# and windows, gaps the robot does not fit through anyway
+COVERAGE_OPEN_M = 0.25
+# wall cells within this distance (m) of the reachable free area are scan targets
+COVERAGE_WALL_REACH_M = 0.15
+# a wall cell counts as seen with 3d blocks this close (m) above the floor
+# plane at least COVERAGE_MIN_Z_M high (the floor itself does not count)
+COVERAGE_SEEN_TOL_M = 0.10
+COVERAGE_MIN_Z_M = 0.15
+# candidate spots: grid step (m), room to the nearest wall (m), at most this many
+COVERAGE_CANDIDATE_STEP_M = 0.4
+COVERAGE_CLEARANCE_M = 0.35
+COVERAGE_MAX_CANDIDATES = 400
+# rays per spot and how far they count (m): within MAP3D_MAX_M, where the depth
+# camera is still accurate; samples along a ray in map cells (below 1 so no
+# thin wall is jumped over)
+COVERAGE_RAYS = 90
+COVERAGE_RANGE_M = 2.5
+COVERAGE_RAY_STEP = 0.7
+# a spot is worth driving to if at least this many rays hit unseen walls; the
+# score halves at this distance (m)
+COVERAGE_MIN_GAIN = 4
+COVERAGE_DISTANCE_SCALE_M = 2.0
+# no new spot this close (m) to one already scanned or not reached
+COVERAGE_VISITED_M = 0.6
+# closer than this (m) it looks around without driving
+COVERAGE_ARRIVE_M = 0.3
+# turning around in steps (deg) with a pause (s) after each: the 3d map takes
+# no images while turning fast and needs MAP3D_MIN_HITS images per block. steps
+# a bit below the depth camera's 58 deg so neighbouring views overlap
+COVERAGE_TURN_STEP_DEG = 50.0
+COVERAGE_DWELL_S = 1.0
+# correction rounds per turning step: none, a few degrees off do not matter
+# (the 3d map takes the heading from the localization), each round costs ~1 s
+COVERAGE_TURN_CORRECTIONS = 0
+# images per second for the 3d map while scanning (MAP3D_HZ otherwise): one per
+# localization tick (NAV_LOCALIZATION_HZ), so a pause yields enough images
+COVERAGE_MAP3D_HZ = 4.0
+# wait for the depth camera at the start (s), and for the pose when it got unsure
+COVERAGE_WARMUP_S = 2.0
+COVERAGE_LOST_WAIT_S = 20.0
+# give up after this many spots in a row that were not reached
+COVERAGE_MAX_FAILURES = 3
+# how often (s) it looks whether a drive or turn is done
+COVERAGE_POLL_S = 0.1
+# wall points sent to /map for drawing, at most
+COVERAGE_DRAW_MAX = 3000
 
 # --- Camera tilt servo (person camera, up and down) ------------------------------
 # details in sensors/camera_tilt.py. servo on the expansion board, moved with
@@ -1310,6 +1460,8 @@ CAMERA_FOV_DEG = 60.0
 POSE_ENABLED = True
 
 # Shipped with the Hailo package (hailo-models). Expects 640x640 RGB.
+# yolov8m_pose_h10.hef next to it gives steadier keypoints but is slower;
+# compare both on the robot with scripts/bench_pose.py before switching.
 POSE_HEF = "/usr/share/hailo-models/yolov8s_pose_h10.hef"
 
 # Frames per second. The camera delivers 15; waving needs ~10 so that an
@@ -1331,6 +1483,11 @@ POSE_KP_MIN_CONF = 0.4
 # still, and it only happens once. False releases the chip when the
 # interaction is off (e.g. for hailo-apps).
 POSE_KEEP_WARM = True
+
+# Camera images older than this are not evaluated by the pose detection.
+# After a USB dropout the camera can deliver the last image again and again;
+# evaluating it would keep a person "visible" who has long moved on.
+POSE_MAX_FRAME_AGE_S = 0.5
 
 # --- Gestures ----------------------------------------------------------------------
 
@@ -1624,6 +1781,52 @@ RECORDING_FOLDER = Path.home() / ".rosmaster" / "aufzeichnungen"
 # One file is a few hundred KB compressed; older ones are deleted.
 RECORDING_MAX_FILES = 20
 
+# --- Test runs (testrun.py, since 04.11.) -----------------------------------
+# The /tests page starts measurement runs for the microphone, lying and
+# person detection. They collect data that is uploaded to the "testdaten"
+# branch afterwards and evaluated on a computer. They never drive, except
+# the motor-noise test "mikro_fahrt", which spins the wheels on the stand.
+TESTS_FOLDER = Path.home() / ".rosmaster" / "tests"
+# 5 samples per second are enough for pose (10 Hz) and level, and a run
+# stays at a few hundred KB of JSON.
+TESTS_RATE_HZ = 5.0
+# Time between announcement and measurement, to lie down or stand up.
+TESTS_LEAD_S = 6.0
+# Keep listening this long after the last microphone step: Vosk reports a
+# sentence only after the speaking pause.
+TESTS_TAIL_S = 2.0
+# Images per run and camera (JPEG, ~40 KB each); more bloats the repo.
+TESTS_MAX_IMAGES = 16
+# audio recording at most this long (16 kHz mono = 32 KB/s, 4 min ~ 8 MB),
+# the motor-noise test with its 12 phases takes about 3.5 min
+TESTS_WAV_MAX_S = 240.0
+# Wait at most this long for an announcement to end.
+TESTS_VOICE_WAIT_S = 10.0
+# Lidar revolutions older than this count as missing (as in the health check).
+TESTS_SCAN_MAX_AGE_S = 1.0
+# wheel speeds of the motor-noise test "mikro_fahrt" (robot on its stand,
+# wheels in the air), fast = autonomous top speed since that is when
+# "Robi, stopp" matters most
+TESTS_MOTOR_SLOW_MS = 0.15
+TESTS_MOTOR_FAST_MS = 0.35
+TESTS_MOTOR_OMEGA = 1.0  # rad/s, turning on the spot
+# renew the drive command this often, the dead man's switch stops after 0.5 s
+TESTS_MOTOR_KEEPALIVE_HZ = 10.0
+TESTS_NOTE_MAX_CHARS = 2000
+# GitHub token (fine-grained, only "Contents: read and write" for this
+# repo). Lives only on the Pi, never in the repo; instructions on /tests.
+TESTS_GIT_TOKEN_FILE = Path.home() / ".rosmaster" / "github_token"
+# None = the https address of "origin" of the repo the server runs from.
+TESTS_GIT_URL = None
+# Own branch, so measurement data never ends up in main or the working tree.
+TESTS_GIT_BRANCH = "testdaten"
+TESTS_GIT_TIMEOUT_S = 60.0
+TESTS_GIT_AUTHOR = "ROSMASTER X3"
+TESTS_GIT_EMAIL = "rosmaster@localhost"
+# upload every finished run and health check right away, so the data can be
+# read on GitHub without the robot; without a token the record just stays local
+TESTS_GIT_AUTO_UPLOAD = True
+
 # --- Music ("MUKKE") ----------------------------------------------------------------
 
 # YouTube links from the app are played with mpv on the USB speaker, audio
@@ -1787,6 +1990,39 @@ SPEECH_MAX_EXTRA_WORDS = 0
 # "Musik aus" always).
 SPEECH_MIN_CONFIDENCE_MUSIC = 0.85
 
+# Microphone cleaning before recognition (interaction/audio_filter.py).
+# The mic tests of 05.11. showed a hum below 100 Hz louder than the voice,
+# motor rumble below 50 Hz and a quiet voice; the filter keeps only the
+# speech band, suppresses steady noise and levels the voice.
+SPEECH_FILTER_ENABLED = True
+# Kept band (Hz) and the width of its soft edges. Hum, DC and motor rumble
+# lie below, hiss above; Vosk works at 16 kHz and needs little above 4 kHz.
+SPEECH_FILTER_LOW_HZ = 200.0
+SPEECH_FILTER_HIGH_HZ = 4500.0
+SPEECH_FILTER_EDGE_HZ = 80.0
+# Noise estimate: minimum over this window (s). A new noise (motor starts)
+# is fully suppressed after this time; a word must be shorter than it.
+SPEECH_FILTER_NOISE_WINDOW_S = 1.5
+# The minimum lies below the mean noise; this factor lifts it back up.
+# Higher = more suppression, but quiet speech gets thinner. 1.0-2.0 scored
+# equally on the 05.11. recordings; 2.0 keeps silence and chatter quietest.
+SPEECH_FILTER_NOISE_FACTOR = 2.0
+# Strongest attenuation of noise (0.3 = -10 dB). Lower values remove more,
+# but leave gaps that make recognition worse (0.1 found 1 command, 0.3 found
+# 3-4 of 18 at conf >= 0.7, raw audio none).
+SPEECH_FILTER_FLOOR = 0.3
+# A frame counts as speech above this SNR (dB) in the speech band, a block
+# (0.25 s) above this share of speech frames.
+SPEECH_FILTER_VOICE_SNR_DB = 6.0
+SPEECH_FILTER_VOICED_SHARE = 0.2
+# Automatic gain: the voice is brought to this level (dBFS), at most by this
+# many dB; it rises by at most RELEASE dB per second, lowering is immediate.
+SPEECH_FILTER_TARGET_DBFS = -20.0
+SPEECH_FILTER_MAX_GAIN_DB = 24.0
+SPEECH_FILTER_RELEASE_DB_S = 12.0
+# Soft limiter above this share of full scale.
+SPEECH_FILTER_LIMIT = 0.7
+
 # Reply to a lone "Robi" (None = silent). It is only said after this pause
 # (s): whoever says "Robi ... folge mir" with a short pause should not be
 # interrupted by the "Ja?" -- while the robot is speaking, it does not
@@ -1850,3 +2086,130 @@ SPEECH_OFF_WHILE_MAPPING = True
 # How often (s) the listening thread checks during the pause whether it is
 # over.
 SPEECH_PAUSE_CHECK_S = 0.5
+
+# --- Health check / healthbot (health/) ---------------------------------------
+#
+# The robot drives to a person who is probably unwell, takes stock (posture,
+# movement, answer, position on the floor), nudges them and gets help if
+# there is no reaction. Page: /healthbot.
+
+# Main switch. Off: health_check is rejected.
+HEALTH_ACTIVE = True
+
+# Nudging with real contact. Off: the step is skipped and the verdict comes
+# from observing and talking alone.
+HEALTH_NUDGE_ACTIVE = True
+# Speed when nudging (m/s). Very slow, so the contact is only a tap and the
+# robot stops at once.
+HEALTH_NUDGE_SPEED = 0.05
+# At most this far (m) beyond the measured lidar distance. It never drives
+# further, even if it feels no resistance.
+HEALTH_NUDGE_DEPTH_M = 0.10
+# How often it nudges, backing off right after each one.
+HEALTH_NUDGE_COUNT = 2
+# Distance (m) back after each nudge.
+HEALTH_NUDGE_BACK_M = 0.08
+# Margin for the drive guard while nudging. 0 means contact is allowed --
+# otherwise it would stop 4 cm short of the person as intended. Speed,
+# distance and the dead man's switch still limit it (docs/decisions.md).
+HEALTH_NUDGE_MARGIN_M = 0.0
+# Driving this long (s) with a command while odometry measures no movement
+# counts as contact (the person pushes back).
+HEALTH_NUDGE_CONTACT_S = 0.4
+# Below this measured speed (m/s) it stands still (for contact detection).
+HEALTH_NUDGE_STILL_MS = 0.01
+# A nudge lasts at most this long (s), then back.
+HEALTH_NUDGE_MAX_S = 6.0
+# Distance (m) from which it nudges: the approach drives closer first.
+HEALTH_NUDGE_START_M = 0.30
+# Speed (m/s) when closing in to nudging distance and when backing off:
+# slow, so the drive guard can stop safely in front of the person.
+HEALTH_APPROACH_SPEED = 0.12
+# Highest turn rate (rad/s) for turning towards the person while closing in.
+# Small, so the robot does not sweep sideways past them.
+HEALTH_APPROACH_OMEGA_MAX = 0.3
+# If the drive guard stops at most this much (m) beyond nudging distance,
+# that is enough for nudging: the person is within reach anyway.
+HEALTH_APPROACH_ENOUGH_M = 0.1
+# Closing in ends after this long (s) or this far (m) without reaching the
+# person. A lying person is below the lidar plane, so only the drive guard or
+# the wheels stopping at the body end it; 15 s were too short on the robot.
+HEALTH_APPROACH_MAX_S = 40.0
+HEALTH_APPROACH_MAX_M = 4.0
+
+# Approach: within this distance (m) of the goal it counts as arrived.
+# Generous, because the reported spot is only approximate and the person
+# lies there.
+HEALTH_GOAL_TOLERANCE_M = 0.6
+# If something is in the way and the goal is closer than this (m), that is
+# enough: the obstacle is then usually the person.
+HEALTH_BLOCKED_ENOUGH_M = 1.2
+
+# Overall picture: observe this long (s) how much the person moves.
+HEALTH_OBSERVE_S = 5.0
+# If the keypoints move less than this on average (pixels, 640 image), the
+# person counts as motionless. Holds for a person whose box diagonal is
+# HEALTH_MOTIONLESS_REF_DIAG_PX; for smaller/larger people the threshold
+# scales along (factor 0.5..2), since jitter and movement shrink with the
+# distance. 0 for the reference switches the scaling off.
+HEALTH_MOTIONLESS_PX = 6.0
+HEALTH_MOTIONLESS_REF_DIAG_PX = 300.0
+# Lying: shoulder-hip axis flatter than this many degrees from horizontal.
+HEALTH_LYING_DEG = 35.0
+# ... or the box is this much wider than tall (fallback without keypoints).
+HEALTH_LYING_ASPECT = 1.3
+# ... or lying lengthwise to the camera, where the torso looks upright: the
+# torso (shoulders to hips) appears shorter than this share of the shoulder
+# width (standing: ~1.2-2.5). Hips above the shoulders count too.
+HEALTH_FORESHORTEN_RATIO = 0.45
+# Over several frames lying counts when at least this share of the frames
+# says so (the observation and the watch).
+HEALTH_LYING_SHARE = 0.6
+# On the floor: lidar echo at the person's angle, but low -- the lidar
+# measures at ~17 cm height. A lying body gives a wide piece there at least
+# this long (m).
+HEALTH_FLOOR_MIN_WIDTH_M = 0.35
+# Without lidar echo: if the person's lower edge is below this share of the
+# image height, they probably lie on the floor (the camera looks slightly down).
+HEALTH_FLOOR_IMAGE_BOTTOM = 0.75
+# Searching: turn this fast (rad/s) until it sees a person ...
+HEALTH_SEARCH_OMEGA = 0.4
+# ... at most this long (s), about one turn.
+HEALTH_SEARCH_S = 18.0
+# A person counts as centred when less than this many degrees off.
+HEALTH_CENTERED_DEG = 8.0
+
+# Wait this long (s) for an answer after asking.
+HEALTH_ANSWER_S = 6.0
+# Questions and announcements (voice; spoken German).
+HEALTH_QUESTION = "Hallo, hören Sie mich? Geht es Ihnen gut?"
+HEALTH_QUESTION_HELP = "Brauchst du Hilfe?"
+HEALTH_ANNOUNCE_HELP = "Achtung! Hier liegt eine Person und reagiert nicht. Ich hole Hilfe."
+HEALTH_ANNOUNCE_OK = "Gut, dass es dir gut geht. Ich fahre zurück."
+# said before closing in to nudge, and before each nudge
+HEALTH_NUDGE_ANNOUNCE = "Ich komme jetzt zu Ihnen und stupse Sie an."
+HEALTH_NUDGE_CALL = "Hallo! Hören Sie mich?"
+# Words that count as an answer (German speech). "ja"/"hilfe" means: get help.
+HEALTH_WORDS_HELP = ("ja", "hilfe", "hilf mir")
+HEALTH_WORDS_NO = ("nein", "alles gut", "geht schon")
+
+# Detect on its own: if pose detection sees a lying person continuously
+# for this long (s), it starts the check by itself.
+HEALTH_AUTO_DETECT = True
+HEALTH_AUTO_S = 3.0
+# A lying person lost for at most this long (s) does not restart the wait:
+# the pose detection misses a frame now and then.
+HEALTH_AUTO_GAP_S = 1.0
+
+# page /zustand keeps the pose detection on while it asks; without a request
+# for this long (s) it goes off again so the Hailo is free
+CONDITION_VIEW_LEASE_S = 5.0
+# vote and motion on the page over the last this many seconds (s); the
+# healthbot itself votes over its whole look
+CONDITION_VIEW_HISTORY_S = 3.0
+# last pose model comparison from scripts/bench_pose.py, shown on the page
+CONDITION_BENCHMARK_FILE = Path.home() / ".rosmaster" / "pose_benchmark.json"
+
+# Music when getting help (in the package under data/).
+HEALTH_MUSIC_FILE = "BeatboxJungs.m4a"
+HEALTH_MUSIC_TITLE = "Beatbox Jungs"

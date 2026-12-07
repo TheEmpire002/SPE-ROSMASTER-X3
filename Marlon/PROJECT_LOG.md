@@ -903,6 +903,97 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Guessed paths (05.11.):** after mapping two areas the robot said there was no path, although it had driven there: the planner only used known free cells with 0.25 m wall clearance, and the trail only counted on the way back. Now every goal drive treats the confident trail as passable, and if there is still no sure path, the planner guesses the likely one through the unknown (unknown cells 4× as dear, 0.20 m clearance). The robot drives it and replans every 2 s on site without stopping; a sure path replaces it as soon as the map shows one. Tests: two mapped rooms without a known link give a guessed path straight across, a known corridor gives a sure one, a wall never lets a guess through (without a trail).
 - **Right room not reachable (05.11.):** on the robot's map `first_big_map` the planner found no path into the room on the right, not even a guess. Diagnosed on the Pi with the saved map: the trail goes through the door at x 4.4–5.6 m, y 5.0 m, but the map has wall cells 2–12 cm next to where the robot drove (door leaf or noise from mapping), so the doorway was too narrow. Now a guessed path may follow the trail itself (`BREADCRUMB_CORE_M` = 0.1 m) even over such wall cells; the lidar checks on site. On the real map: about 17 m via that door, planned in 0.1–0.6 s.
 
+### 05.11.2026 – Health check and test runs moved onto the English main (with Claude)
+
+- **What:** The health check (healthbot) and the test runs from the `tests-panel` branch are being ported to the English code base on branch `test-runs`. First step (groundwork): `HEALTH_*` and `TESTS_*` settings in `config.py`; new commands `health_check`, `health_stop`, `health_wache` and the state field `healthbot` in `protocol.py`; `SafetyWatchdog.submit()` accepts a `margin_m` for the drive guard (nudging); the mock lidar can place extra obstacles; person and pose detection can be switched on by several users at once; pose detection skips images it has already seen and reports none when the camera image is older than `POSE_MAX_FRAME_AGE_S` (still-image problem of the C270).
+- **Why:** `tests-panel` was based on the old German names; main has been translated and now has the depth camera and room mapping, which the lying detection should use.
+- **Result:** All 16 test scripts pass on the groundwork. Server wiring, health package, test runner, web pages and docs follow in the next steps.
+- **Open:** Check on the robot: depth camera setup (`/tiefe/status`), depth at a lying person (only measures from ~0.6 m), camera tilt/height values, two pose instances on the Hailo at once.
+
+### 05.11.2026 – Healthbot and test runs on the English code base, results on GitHub (with Claude)
+
+- **What:** Ported the healthbot (`health/`: drive to a person, overview from the camera pose, address by voice, nudge, call for help; watch mode) and the test-run store (`test_runs.py`: guided reproducible camera/pose/microphone tests, each run stored as `~/.rosmaster/tests/<name>/` with `ergebnis.json` including meta data -- code commit, config snapshot, test definition -- plus images and a WAV file) from the old German branch to the English code base, and wired both into `api/server.py` (`/healthbot*`, `/tests*` endpoints, `health_check`/`health_stop`/`health_wache` commands). Map control now also cancels the healthbot when another mode starts.
+- **Why:** Test results must be reachable later (report, comparison) without the robot being on; a separate data branch keeps binary test data out of `main` and feature branches and needs nothing but git and a token.
+- **Result:** After every run the robot pushes all not yet uploaded runs to the git branch `testdaten` (`tests/<name>/`, `index.json`, `README.md` table). Uses a separate git index and `commit-tree` so the Pi's working tree and branch stay untouched; the token from `~/.rosmaster/github_token` travels as an HTTP header via `GIT_CONFIG_*` environment variables, never in the URL, log or config; the upload retries once if the remote moved. Pending runs go with the next upload; no auto upload in `--mock`. New settings: `TESTS_FOLDER`, `TESTS_GIT_*` (decision E15 in `docs/decisions.md`). All 17 test scripts pass, smoke test 18/19 (only the known flaky homing check).
+- **Problems:** None beyond the known flaky smoke-test check.
+- **Open:** Not yet tested on the robot (robot paused). The `testdaten` branch does not exist on GitHub yet; the first upload creates it.
+
+### 05.11.2026 – Tests and healthbot pages in the web app (with Claude)
+
+- **What:** Ported the pages `/tests` (`webapp/tests.html`, `tests.js`) and `/healthbot` (`webapp/healthbot.html`, `healthbot.js`) from the old German branch onto the English code base; links in `index.html`, styles in `style.css`. The tests page guides through a test run, shows live readings and what the microphone heard, lists all runs with note, ZIP and upload state (pending, last upload, error). The healthbot page shows the steps with reasons, the four signs as traffic lights, the camera image with the person and a map to pick the target.
+- **Why:** The server endpoints were ported in the previous step; without the pages nobody can start a test or follow a check.
+- **Result:** All test scripts pass, smoke test 26/26 with both pages and scripts, rule check clean (no `innerHTML`, all field names match the server, user text German). Also fixed the docs: `health_check` `x`/`y` are in the odometry frame like homing, not in the map frame.
+- **Open:** Try both pages on the robot once it runs again.
+
+### 05.11.2026 – New microphone test "mikro_fahrt": speech commands over motor noise (with Claude)
+
+- **What:** New microphone test `mikro_fahrt` (Mikrofon bei drehenden Rädern) on branch `test-runs`. The robot stands on its stand with the wheels in the air; four wheel conditions (aus, langsam vx 0.15 m/s, schnell vx 0.35 m/s = autonomous top speed, drehen omega 1.0 rad/s), each 5 s silence then "Robi, stopp" and "Robi, folge mir" (12 phases, ~3.5 min). The verdict breaks down per condition, e.g. "aus 2/2, langsam 1/2"; every sample records the wheel condition (`motor`), so the level can be compared with the motor noise.
+- **Why:** The user reported that motor noise while driving is so loud that speech commands are not understood; this test measures from which speed recognition breaks down, as the basis for fixes (e.g. noise gate, lower speed while listening, mic placement).
+- **Changes:** Drives only via `SafetyWatchdog.submit(source="hand")` from a keepalive thread at 10 Hz (`TESTS_MOTOR_KEEPALIVE_HZ`, dead man's switch 0.5 s), marshalled onto the asyncio loop because the watchdog has no lock. `source="hand"` deliberately, because the autonomous drive guard would block with the test person standing in front; acceptable only because the wheels are in the air. Starting requires confirming the stand (web app confirm, field `podest: true`; the server refuses otherwise) and is refused while homing/explorer/interaction/maneuver/healthbot runs. The wheels stop at the end of the last phase, on cancel, on WebSocket disconnect, on any other drive command (`drive` ≠ 0, `stop`, move/turn, explore, home, goto, `health_check`, ...), and when mapping or a goal drive starts. Forward and turning only, never backwards. Spoken "Robi, stopp" does not stop the wheels during the test (commands are only recorded in mic tests) — use the stop button. New settings `TESTS_MOTOR_SLOW_MS`/`FAST_MS`/`OMEGA`/`KEEPALIVE_HZ`; `TESTS_WAV_MAX_S` raised to 240 s.
+- **Result:** 20 new checks in `Marlon/diagnostics/test_test_runs.py` pass (with a dummy watchdog: hand source, forward only, keepalive, stop at the end, stop on cancel and no submits afterwards); smoke test 18/19 (the known flaky homing check "position is tracked"); rule check done, fixes applied (wheels now stop before the 2 s listening tail; config comment style).
+- **Problems:** None beyond the known flaky smoke-test check.
+- **Open:** Run on the robot on its stand, then evaluate the results on the `testdaten` branch.
+
+### 05.11.2026 – Delete stored test runs from the web page (with Claude)
+
+- **What:** Stored test runs can now be deleted from the tests web page: a per-run "Löschen" button, "Ausgewählte löschen" and "Alle löschen" with a confirmation. Backend: `TestRuns.delete()` in `robot/src/rosmaster_assist/test_runs.py` and a new endpoint `POST /tests/loeschen` (`{"namen": [...]}` or `{"alle": true}`; an empty body is rejected so nothing gets wiped by accident).
+- **Why:** Old test runs from development piled up in `~/.rosmaster/tests` on the robot; the user wants to clear them without SSH.
+- **Changes:** Deletion is local on the robot only, copies already uploaded to the `testdaten` branch stay. Refused while a test is running or an upload holds the lock.
+- **Result:** 8 new checks in `Marlon/diagnostics/test_test_runs.py` pass; mock smoke test 18/19 (only the known flaky homing check "position is tracked" fails), the three `/tests/loeschen` cases (empty body, unknown name, `alle`) answer as expected.
+- **Problems:** None.
+- **Open:** Not yet deployed to the robot (robot paused).
+
+### 05.11.2026 – Live camera images during every test (with Claude)
+
+- **What:** While a test runs, the tests web page shows live tiles of all color cameras from `GET /cameras` (orientierung and personen) below the measured values. MJPEG first, snapshots at 5 fps if the browser decodes nothing; streams are closed when the test ends. Only `webapp/tests.html`, `tests.js`, `style.css`; no server or protocol change.
+- **Why:** The tester wants visual feedback during a test, e.g. whether the person is in the picture, without switching to the main page.
+- **Changes:** Depth views are left out on purpose: they switch on the projector, which draws a lot of USB current (over-current resets on the X3). A generation counter drops stale `/cameras` answers when a test stops and restarts quickly.
+- **Result:** Mock smoke test 19/19; both cameras answer on `/camera/<name>/stream` and `/snapshot`; rule check clean.
+- **Problems:** None.
+- **Open:** Check on the robot whether two streams during a pose test cost noticeable CPU.
+
+### 05.11.2026 – Speech filter against hum and motor noise (with Claude)
+
+- **What:** New `robot/src/rosmaster_assist/interaction/audio_filter.py` (`SpeechFilter`): STFT with sqrt-Hann window, 50 % overlap; band-pass 200–4500 Hz; minimum-statistics noise estimate with a decision-directed Wiener gain and a floor; AGC only on voiced frames to -20 dBFS, max +24 dB gain; soft tanh limiter. Applied in `SpeechRecognition._listen_until_error` to every mic block before Vosk, after the existing dead-stream zero check; any exception falls back to the raw audio. New settings `SPEECH_FILTER_*` in `config.py`, switch `SPEECH_FILTER_ENABLED`. `/sprache/status` gets a new key `filter` with `aktiv`, `verstaerkung_db`, `snr_db`, `uebersteuert`. Test `Marlon/interaction/test_audio_filter.py` (11 checks). Cost about 2 ms per 250 ms block on the laptop.
+- **Why:** The user wants the microphone only for speech commands, with noise gone and the voice loud and clear. Analysis of the mic test runs from 05.11. (`mikro_pegel`, `mikro_befehle`, `mikro_fahrt`) showed a constant hum at 46/52 Hz and harmonics around -19 dBFS, louder than the voice (-28 to -35 dBFS in the speech band), plus motor noise while driving.
+- **Result:** Offline replay of the recordings through Vosk (small German model, robot grammar), 18 command phases, hit = confidence >= 0.7: raw audio 0 hits (1 weak); band-pass + AGC only 0 hits; filter with floor 0.1 and noise factor 2.5 gave 1 hit; the chosen settings (floor 0.3, factor 2.0) gave 3–4 hits plus 6 weak ones. 0 false triggers in 7 non-command phases for all variants. Silence dropped from about -19 to about -48 dBFS; speech peaks stayed around -20 dBFS. Run-to-run variance about ±1 dB.
+- **Problems:** Fast driving and turning clip the raw signal (-1 to -3 dBFS); this cannot be recovered in software, the ALSA capture gain of the USB microphone needs lowering on the robot (control name still to be checked with `amixer`) until `uebersteuert` stays 0. Commands from farther away mostly fail, so speak closer. The small model is unsure on a quiet "stopp" (confidence 0.4–0.5) and often hears the command word as a second "ruby"/"robbie".
+- **Open:** Not yet tested live on the robot (robot paused).
+
+### 05.11.2026 – Raw recording alongside the filtered one in microphone tests (with Claude)
+
+- **What:** Microphone test runs (`mikro_pegel`, `mikro_befehle`, `mikro_fahrt`) now save two recordings: `ton.wav` (what Vosk hears, after the `SpeechFilter`) and `ton_roh.wav` (unfiltered input). Each microphone sample stores `filter` (`aktiv`, `verstaerkung_db`, `snr_db`, `uebersteuert` from `/sprache/status`), and each phase summary adds `uebersteuert_max` and a `verstaerkung_db` distribution. `SpeechRecognition.sound_subscribe(raw=False)` gained the `raw` option, plus a new `filter_stats()` method; the `/sprache/ton` listen-in now plays filtered audio by default.
+- **Why:** Since the filter commit the test recording only held filtered audio; for the driving test (wheels spinning on the stand) the raw signal is needed to see input clipping (remedy: lower the ALSA capture gain until `uebersteuert` stays 0) and to replay runs offline with other filter settings.
+- **Changes:** `robot/src/rosmaster_assist/test_runs.py` opens one subscription and one WAV file per recording (list instead of single variables); `robot/src/rosmaster_assist/interaction/speech.py` carries a `(queue, wants_raw)` pair per subscription and keeps both the filtered and unfiltered block through `_distribute_audio()`.
+- **Result:** `Marlon/diagnostics/test_test_runs.py` extended for both files and the filter summary, all tests pass.
+- **Problems:** None so far.
+- **Open:** Rerun the three microphone tests on the robot with the filter, compare with the 04.11. runs (offline: raw 0/18 commands, filtered 3–4/18).
+
+### 23.11.2026 – Condition detection: main merged, person boxes from the Hailo, more reliable "lying" (Marlon, with Claude)
+
+- **What:** On branch `zustandserkennung` (not on `main`): merged `test-runs` and the current `main` (decision on test data renumbered to E15). `PersonDetection` now takes its boxes from the YOLOv8s-Pose detection on the Hailo, HOG on the CPU is only the fallback (`PERSON_DETECT_BACKEND`, status field `verfahren`). The healthbot tracks the person under check, lets all observed frames vote on "lying", detects a body lying lengthwise to the camera (hips above the shoulders, shortened torso), scales the motion threshold with the body size, and its watch tolerates short misses. New `scripts/bench_pose.py` compares pose models on the Hailo (time, CPU, keypoint confidence). Decision E16.
+- **Why:** HOG cost CPU (CPU spikes → USB resets on the X3) and finds sitting/lying people poorly while the Hailo already ran the pose model. The healthbot decided from a single frame and always took the largest person: a second person walking by counted as movement, one frame with swapped keypoints decided, and a body lying head-towards-camera looked upright.
+- **Changes:** `sensors/people.py`, `sensors/pose.py` (`healthy`), `api/server.py` (pose created before the person detection), `health/assessment.py` (`pick`, `lying_over`, `_lying_lengthwise`, `motionless_limit_px`, `LyingWatch`), `health/procedure.py`, `test_runs.py` (HOG kept for comparison, new sample field `liegend_text`), `config.py` (`PERSON_DETECT_BACKEND`, `HEALTH_FORESHORTEN_RATIO`, `HEALTH_LYING_SHARE`, `HEALTH_MOTIONLESS_REF_DIAG_PX`, `HEALTH_AUTO_GAP_S`).
+- **Result:** New `Marlon/interaction/test_people_backend.py`; `Marlon/health/test_health.py` extended by detection cases (tracking, lengthwise lying, bowing person stays upright, majority, scaled threshold, watch gaps). Full test suite on the PC passes.
+- **Problems:** Robot not reachable from the PC on 23.11. (not on the 10.42.0.x network), so the yolov8s vs yolov8m benchmark could not run yet.
+- **Open:** Run `python3 scripts/bench_pose.py` on the robot (standing, server may keep running, Hailo is shared) and decide `POSE_HEF`; check lengthwise lying and the watch on the floor with a real person; check the CPU load on `/diagnose` with the explorer running (HOG should be idle, `verfahren: hailo`).
+
+### 23.11.2026 – Page "Zustandserkennung" (/zustand) for the condition detection (Marlon, with Claude)
+
+- **What:** New page `/zustand`, reached from the start page with the „Zustand“ button and with a link back to the controls. It shows live: whether a person is seen, lying yes/no with the reason (this frame and as a vote over the last 3 s), movement, shoulder/hip confidences, the watch with how long someone has been lying, the healthbot state and alarm; which detector delivers the person boxes (Hailo or HOG), model, fps and frame age; all people over the camera image with skeleton, the judged person green, others grey, lying red, keypoints coloured by confidence; and the yolov8s/yolov8m comparison. Backend `health/live.py` (`ConditionView`), endpoints `GET /zustand/status` and `POST /zustand/benchmark`, `Healthbot.watch_status()`, `scripts/bench_pose.py` now sends its results to the server.
+- **Why:** The improved detection could only be followed in the logs or during a healthbot run. The page shows on the robot why it judges "lying" or not, without starting a check, so thresholds can be checked with a real person on the floor.
+- **Design:** The page does not sit on the main panel to keep it uncluttered. The pose detection only computes while the page asks (lease of `CONDITION_VIEW_LEASE_S` = 5 s), so an open-and-forgotten tab does not keep the Hailo busy for ever. The benchmark goes to the server over HTTP because the server runs as root and the script as `pi` (different home folders).
+- **Result:** New `Marlon/health/test_condition_view.py` (lease, tracking, vote, frames counted once, reset after a gap, upload validation). Checked against the mock server: page and script load, pose switches on with the page and off about 6 s after it closes, smoke test 22/22. Full test suite on the PC: 27/27.
+- **Open:** Look at the page on the robot (real Hailo, real camera); run the benchmark so the comparison appears.
+
+### 23.11.2026 – Healthbot page: skeleton beside the person, skeleton stayed after the check (Marlon, with Claude)
+
+- **What:** On the robot, during a healthbot run, the skeleton of the person on the floor sat beside the person in the camera image, and it stayed on the page after the check.
+- **Why:** The healthbot page showed `/camera/stream`, the default camera `orientierung`, while the pose detection looks through the camera `personen`; the keypoints of one camera were drawn over the image of the other. After the check the page kept drawing the last stored person (a frozen frame), and the pose detection kept computing on the way home although nothing needs it there.
+- **Change:** `GET /healthbot/status` now also sends `kamera` (camera of the keypoints), the page shows that camera's stream. `person` is the current frame of the tracked person and only while the check looks at the person; the pose detection is switched off when the robot heads home. New property `PoseDetection.camera_name`.
+- **Result:** `Marlon/health/test_health.py` checks pose off before the drive home, no person after the check and the camera field; health tests and condition view tests pass. The mock smoke test fails „turning is still allowed“ and „vital data is passed on“ on this PC also without this change (timing, server hangs about 3.7 s on imports right after start).
+- **Open:** Check on the robot with a person on the floor; look into the two smoke test failures.
+
 ### 18.11.2026 – Photos on the map (with Claude)
 
 - **What:** Stage 1 of "modelling the room with pictures": the robot stores photos with position and heading in the map, shown on `/map`.
@@ -949,6 +1040,13 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Why:** Existing environments should not trigger package checks on every server start, and simulated maps must not replace the robot's map.
 - **Result:** Focused mocked checks cover existing environments, new setup and retries. The previously saved map on the Pi must be backed up before updating, because Git removes the tracked file during the update.
 - **Problems:** A new environment still needs package access for its initial setup; an existing environment needs a manual install when new dependencies are introduced.
+
+### 23.11.2026 – Telegram pause commands (Copilot)
+
+- **What:** Added `/pause`, `/resume` and `/status` for the configured Telegram chat, protected by an explicit user-ID allowlist.
+- **Why:** A trusted user should be able to stop and resume outgoing messages without accessing the robot.
+- **Result:** A background receiver persists the pause state and update offset; command confirmations still work while paused. Mock mode does not poll Telegram and robot driving remains independent.
+- **Problems:** Requires an internet connection and exclusive use of Telegram `getUpdates`; real bot and Pi verification remain open.
 
 ## 3. Results and measurements
 
@@ -1064,6 +1162,13 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
    - autonomous only on the floor.
 9. **Outlook.**
 
+### 23.11.2026 – Healthbot: drive all the way to the person to nudge, and say so (with Claude)
+
+- **What:** In the test the robot did not reach the lying person to nudge them and said nothing while doing so.
+- **Analysis (log 12:49):** Closing in drove at 0.12 m/s for the full 15 s and gave up („kommt nicht nah genug heran“), then went straight to calling for help. The person lies below the lidar plane, so the lidar distance at their bearing was the wall behind (3.25 m) and never reached 0.30 m; 15 s × 0.12 m/s is at most 1.8 m. The nudge step had no speech at all.
+- **Fix:** Closing in is limited by `HEALTH_APPROACH_MAX_S` (40 s) and `HEALTH_APPROACH_MAX_M` (4 m) instead of a fixed 15 s; besides the lidar distance and the drive guard holding close, wheels standing although driving now also counts as "at the person". Speech: `HEALTH_NUDGE_ANNOUNCE` before closing in, `HEALTH_NUDGE_CALL` before each nudge; only words after the call count as an answer.
+- **Result:** Not yet tested on the robot.
+
 ### 23.11.2026 – Better panoramas: sharp seams, even brightness (with Claude)
 
 - **What:** The first real panorama (12 turns, measured headings) showed close chair legs twice and transparent, and brightness jumps between shots. Stitching improved: each column now comes almost only from the shot that looked most directly at it (weight `(1 - angle/half fov)^8`, soft seam about ±3°), plus one brightness factor per shot from the overlaps (least squares, like OpenCV's gain compensator, factors kept near 1). The single shots are now kept with their headings beside the panorama.
@@ -1110,3 +1215,138 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 
 - **What:** Upper tilt limit of the C270 raised from 30° to 60° (`CAMERA_TILT_MAX_DEG`, servo 150°) at the user's request; the sliders in the web app and on `/map` take the limits from the server.
 - **Open:** Check on the robot that the servo and the cable reach 60° without straining.
+
+### 23.11.2026 – Object detection on the Hailo with its own view (with Claude)
+- **What:** New branch `feat/object-detection`. The camera now recognises objects (80 COCO classes: person, chair, table, sofa, bottle, …) with YOLOv8m on the Hailo-10H. New window „Objekte (KI)“ in the app's camera switcher: the Orbbec colour image with a box and German name around each object. The lidar obstacles take the camera's name in their direction („Stuhl“, „Tisch“, „Sofa“, quelle „Kamera+Lidar“) instead of the shape rule of thumb.
+- **Why:** The previous "object detection" was only a rule of thumb on the lidar plane (leg widths and spacing) and often wrong; the camera sees what it is.
+- **Decision:** HailoRT directly (like the pose detection, shared chip with round robin), not hailo-apps: their GStreamer pipelines open the camera themselves, but the camera already belongs to the server (stream, people, map photos). The model with NMS on the chip (`yolov8m_h10.hef`) delivers finished boxes per class, so the CPU only scales the image. It only computes while the view is open or the person detection runs (driving).
+- **Changes:** `sensors/objects.py`, `pose._Hailo` takes the model as parameter, `PersonDetection.active`, `obstacles.classify(labels=...)` with `ObstacleDetection.labels_source`, endpoints `/objekte/stream|snapshot|status`, `objekte` in `/cameras`, `state.autonomie.objekterkennung`, `OBJECTS_*` in `config.py`, camera switcher in `app.js`.
+- **Result:** On the Pi (next to the running server and its pose model on the shared chip): the model returns a list of 80 per-class arrays, 26-27 ms per frame on the Hailo-10H. Sample images: person 92 %, four cars 73-89 % with correctly placed boxes; the empty room in front of the robot gives no ghost boxes at score 0.4.
+- **Problem:** with objects close together the labels covered each other. Labels are now drawn after all boxes, best score first, and each moves (above, inside, below the box) until it overlaps no earlier label; smaller font.
+- **Open:** live test of the „Objekte (KI)“ view in the app on the robot.
+
+### 23.11.2026 – Camera panel with modes, fluid object view, fewer panels (with Claude)
+- **What:** The app's camera panel always shows both cameras side by side. The buttons „Farbe“, „Tiefe“, „Tiefe + Farbbild“, „Objekte (KI)“ are now modes: they only change the tile of the camera the view belongs to (the Orbbec), the C270 keeps its colour image. `/cameras` names that camera in the new field `quelle`. The panels „Lidar“, „Autonomes Fahren“ (with the obstacle list) and „Zustand“ (speeds, pulse) are removed from the main page; the code behind them in `app.js` is gone too, only the autonomy state for the person boxes and the window-leave rule stays. With the panel the buttons „Autonom fahren“ and „Fahrt speichern“ left the main page: driving autonomously starts by voice („Robi, erkunde“), a drive recording via the `record_save` command.
+- **Why:** On the robot the detection itself worked well, but the object view was very slow: it only showed a new image when a detection had finished. The removed panels were rarely used and made the page long.
+- **Change:** The object view now draws the latest boxes onto the live camera image (`OBJECTS_STREAM_FPS` = 15) instead of the detection frame; the detection runs at 10 Hz instead of 5 (27 ms per frame on the Hailo), boxes count for 1 s.
+- **Result:** Pending the test on the robot.
+
+### 23.11.2026 – Object detection through the Logitech C270 (with Claude)
+- **What:** `OBJECTS_CAMERA` from the Orbbec colour image (`orientierung`) to the Logitech C270 (`personen`). The mode „Objekte (KI)“ now switches the C270 tile, the Orbbec keeps its colour image.
+- **Why:** Requested after the test on the robot: the detection should use the Logitech.
+- **Note:** The C270 has a narrower field of view (45° instead of 66°), so fewer lidar obstacles get a camera name; the angles use the camera's own `fov_deg`. When the tilt servo looks up or down, the left/right angles stay correct.
+
+### 23.11.2026 – Fix: status messages broke with the object detection (with Claude)
+- **Problem:** On main the app seemed to crash (noticed when entering a spoken sentence). The server kept running, but every status message failed with `NameError: name 'objects' is not defined`: `_status_loop` is a separate function and did not receive the object detection, so the app got no more state while connected.
+- **Fix:** `objects` is passed into `_status_loop` like the other services. Checked with an AST scan that no other top-level function in `server.py` uses it without receiving it.
+- **Also seen:** at the same moment the USB microphone (usb 1-1.1) dropped out and did not re-enumerate (error -71); that is the known USB dropout, not this bug.
+
+### 24.11.2026 – 3D map from the depth camera (with Claude)
+- **What:** New branch `feat/3d-map`. While the robot knows its pose in the map, the Orbbec depth images go into a 3D map of 5 cm blocks in the map frame (`mapping/room3d.py`). On `/map`: „● 3D aufnehmen“ (keeps the depth camera on) and „🧊 3D-Ansicht“, a 3D view to rotate, zoom and pan, coloured by height, with a slider that cuts off the ceiling and the robot as a green column. Stored per map as `<name>_3d.npz`.
+- **Why:** Requested: a 3D map of the rooms. The parts were already there: the depth camera delivers points in the robot frame with floor detection, the lidar localization a reliable 2D pose; on a flat floor x, y and heading are enough.
+- **Decisions:** Pose at the image's capture time (localization now, moved back with the wheel odometry), no images while turning fast, so walls do not smear. A block only counts from 2 images on (noise). Range 0.5–3 m, beyond that the Astra gets noisy. The view is a small own WebGL renderer (blocks as square points) instead of three.js: the robot's network has no internet, and it is about 250 lines. Blocks go to the browser as binary int16 (6 bytes per block instead of ~30 in JSON). The camera to robot projection was split out of `depth.evaluate` (`robot_points`) so both use the same.
+- **Risk:** The depth projector draws current on the USB hub; long recordings may bring the known USB dropouts. The camera only runs while recording or while autonomous driving needs it anyway.
+- **Result:** Pending the test on the robot.
+- **Open:** colour from the colour image (stage 2); clearing blocks of things that moved (people, doors).
+
+### 24.11.2026 – 3D map in real colours (with Claude)
+- **Result of the first test:** The 3D map from the depth camera already looked good on the robot (walls and furniture recognisable).
+- **What:** The blocks now get their colour from the Orbbec colour image taken at about the same moment. In the 3D view „echte Farben“ (on by default) shows them, otherwise the height colours as before. Stored with the blocks in `<name>_3d.npz`; the block download grew from 6 to 12 bytes per block (colour plus alignment).
+- **How:** Depth pixels are placed in the colour image with the same geometry as the overlay view „Tiefe + Farbbild“ (moved into `depth_view.overlay_box`, used by both). So the existing correction `DEPTH_OVERLAY_SHIFT_PX`/`ZOOM` fixes both, and you can check the alignment in the app. Colour image at most 0.15 s apart from the depth image, else no colour. Per block a running average over about 8 images, which evens out changing light and auto exposure.
+- **Check:** On the Pi with a fake depth image (wall at 2 m) and a colour image half red, half blue: left in the image ends up left in the map (red), right blue; colours survive saving and loading.
+- **Result:** Pending the test on the robot. Not merged into main yet (on request).
+
+### 24.11.2026 – Automatic map photos removed (with Claude)
+- **What:** The robot no longer takes photos by itself while driving: `MapPhotos.tick`, the checkbox „beim Fahren automatisch fotografieren“ on `/map`, `POST /api/mapping/fotos/auto` and the settings `MAP_PHOTO_AUTO`, `MAP_PHOTO_EVERY_*`, `MAP_PHOTO_SIMILAR_*`, `MAP_PHOTO_MAX_OMEGA`, `MAP_PHOTO_MIN_INTERVAL_S`, `MAP_PHOTO_MAX` are gone. „Foto hier“ by hand and the panoramas stay. The field `auto` stays in the replies (always `false`) so clients do not break.
+- **Why:** Requested: not needed, they filled the map with arrows (157 photos in `first_big_map` after a few drives).
+- **Photos on the robot:** `hauptkarte_bilder` (1 photo) deleted. `first_big_map_bilder` (157 automatic photos, no panoramas) still to delete by hand, deleting was blocked by the permission check.
+
+### 24.11.2026 – 3D map as surfaces, and a real 3D model on the pc (test, with Claude)
+- **What:** Test branch `feat/3d-surfaces` (from `feat/3d-map`), two steps to make the 3D map look like the room:
+  1. *Finer and rounder:* 3 cm blocks instead of 5 cm. Every block gets a surface direction (normal from the neighbouring depth pixels), the 3D view draws round discs along the surface with light shading („Flächen“, switchable back to cubes).
+  2. *Real surfaces:* „⏺ Rohaufnahme fürs 3D-Modell“ on `/map` stores the depth image, colour image and map pose of every image that goes into the 3D map; downloadable as ZIP. `scripts/build_mesh.py` on the pc fuses them with Open3D into a coloured mesh (TSDF fusion + marching cubes, the method behind KinectFusion) and writes a `.ply` for MeshLab, Blender or PowerPoint.
+- **Why:** The coloured block map shows the room, but blocky. Surfaces need either oriented discs (live) or a real fusion (too heavy for the Pi, so on the pc from the raw recording).
+- **Decisions:** Normals per depth image (cheap, the image is a grid), none across depth jumps (edges would get wrong directions). Discs as WebGL points: an ellipse squashed along the view-space normal, no extra geometry. Raw images through a writer thread with a small queue: if the SD card is slow, images are skipped instead of holding up the localization. The pc script uses exactly the robot's geometry (camera mounting, floor plane, pose); checked against `robot_points` with a random depth image: deviation below 1 µm, with and without camera tilt.
+- **Check:** On the Pi with fake inputs (flat wall 2 m ahead, robot looking along +y): the wall lands at y ≈ 4.05 m, normal (0, -1, 0) towards the robot, raw recording with 4 images packs correctly into the ZIP (16-bit depth, colour, pose, colour box).
+- **Result:** Pending the test on the robot and a first mesh on the pc.
+
+### 24.11.2026 – Live 3D model on the pc while the robot drives (test, with Claude)
+- **What:** WebSocket `/api/mapping/raum3d/live` on the robot sends every image that goes into the 3D map (depth png, colour jpeg, map pose, floor plane) to connected pcs. `python scripts/build_mesh.py --live 10.42.0.62` fuses them as they arrive and shows the model growing in an Open3D window, with the robot as a small cross; closing the window writes the `.ply`. The received images are also saved in the raw recording format, so the model can be rebuilt offline with other settings.
+- **Why:** Offline you only see gaps at home on the pc. Live you see "behind the sofa is missing" during the drive and can drive there. The computing stays on the pc: fusion and surface extraction would slow down localization, lidar and the Hailo on the Pi.
+- **Decisions:** One small queue per pc; a slow pc or a Wi-Fi dropout loses images in the live model, the robot never waits. One binary message per image (header length, json header, png, jpeg), about 35-100 kB. The surface in the window is extracted every 3 s (extracting costs more than adding an image). Offline and live share the same fusion code in the script.
+- **Check:** On the Pi: the robot's message is read back by the pc's parser losslessly (depth identical bit for bit, jpeg identical, without colour too). End to end with the real router, a fake depth camera and a websocket client: meta message, then images; while connected the depth camera is on for the stream, after disconnecting it is released again. Rule check fixes: the pc script keeps the session when the robot closes the connection, add/remove of listeners cannot switch the camera off under a new client, disconnects are noticed right away. The Open3D window is not tested yet (no open3d on this pc).
+- **Result:** Pending the test with the robot.
+
+### 24.11.2026 – First live run: mesh fixed, result checked (with Claude)
+- **What happened:** First live run on the robot: 513 images arrived on the pc (510 with colour), but the model was empty and no `.ply` was written.
+- **Cause:** Open3D's `ScalableTSDFVolume` stays empty with Open3D 0.20 and numpy 2.5 (Windows), even with one image at the identity pose; the fixed-size `UniformTSDFVolume` works with the same image. So a library problem, not our data or geometry.
+- **Fix:** `build_mesh.py` now uses the tensor `VoxelBlockGrid` (grows by itself). Images with fewer than 500 measured pixels within range are skipped, Open3D aborts on those (looking down a long hallway). Colours clipped to 0..1.
+- **Result:** From the 513 live images: 503 fused, 189,000 triangles in 7 s. Walls straight, corners right-angled, upright, colours on walls and furniture: the robot's pose was consistent during the drive. With `--max-range 4` the walls reach 1.65 m instead of 1.25 m, but get more frayed.
+- **Limits seen:** No floor: the depth camera did not detect the floor in any image (`boden` null), probably a shiny or dark floor the Astra cannot measure. Walls only up to ~1.3 m: the camera looks straight ahead from 22 cm with ±22.5° vertical field of view, at 3 m it cannot see higher.
+
+### 24.11.2026 – Floor for the 3D model from the 2D map (test, with Claude)
+- **What:** `build_mesh.py` adds a grey floor at height 0 under the free cells of the 2D lidar map. The robot now puts the 2D map into `meta.json` and the live `meta` message (`karte2d`); for older recordings `--karte-von 10.42.0.62` fetches it from the robot. In the live window the floor grows with the robot's path.
+- **Why:** The depth camera measured no floor in the first live run (shiny floor), so the model floated in the air. The lidar map already knows where the floor is.
+- **Decisions:** Tiles of 5 cm (`--floor-cell`), a tile is floor if most of its map cells are free. Lidar rays through doors leave thin free streaks outside the room ("star" in the first try): a morphological opening removes them, then only connected free regions containing a robot position are kept.
+- **Result:** The first live run (513 images) rebuilt with the floor: about 54,000 floor tiles under the walls and furniture, no streaks outside.
+
+### 24.11.2026 – Autonomous 3D scan up to a chosen share of the walls (test, with Claude)
+- **What:** On `/map` under 3D-Karte: „Selbst scannen bis … % der Wände, höchstens … min“ and „🤖 3D-Scan starten“. In a loaded map with a confident pose the robot drives by itself to the spot from which it sees the most walls still missing in 3D, turns slowly once around there, and repeats until the share is reached. A checkbox draws the walls on the map: green = in 3D, red = still missing; the spots it scanned and the next one are purple. Endpoints `POST /api/mapping/raum3d/scan`, `/scan/stop`, `GET /api/mapping/raum3d/abdeckung`.
+- **Why:** Requested: the robot should build the 3D map, the raw images and the mesh (live stream to the pc) on an existing map by itself, instead of being driven around by hand.
+- **Decisions:** The share is measured on the walls of the 2D map, only those bordering the free area the robot can reach (thin lidar streaks through doors cut off). It is computed from the stored 3D blocks, so it survives restarts and counts drives by hand too. The next spot comes from rays through the 2D map from candidate spots (turning once around sees in all directions), weighed against the distance. Driving uses the existing goal drive (planner, avoidance, watchdog); turning in 40° maneuver steps with 2 s standing still after each, because the maneuver turns faster than the 3D map accepts and a block needs 3 images. Homing and maneuver got a `cancelled` flag, so the scan can tell "a person stopped it" (end) from "spot not reachable" (try another spot). Every manual input, emergency stop, „Fahrt abbrechen“ or another drive mode ends it; without a watcher it stops like the goal drive.
+- **Check:** With the real map `first_big_map` and its stored 3D blocks on the pc: 4488 wall cells counted, 38 % already in 3D, the first spot chosen is in the right-hand room where almost all walls are missing; one choice takes 0.5 s on the pc (runs in a thread on the Pi).
+- **Result:** Pending the test on the robot.
+
+### 24.11.2026 – 3D view did not open any more (fix, with Claude)
+- **Problem:** Tapping „🧊 3D-Ansicht“ on `/map` showed nothing. The browser refused the shaders: the uniform `uSurfaces` (switch for the discs, added with the surfaces) had high precision in the vertex shader and medium in the fragment shader; strict WebGL implementations do not link that.
+- **Fix:** `uSurfaces` declared `mediump` in both shaders.
+- **Check:** In headless Chrome (SwiftShader) the old shaders fail with exactly the message the robot's page showed, the new ones link.
+
+### 24.11.2026 – Depth camera mounting measured and set (with Claude)
+- **What:** `DEPTH_CAMERA_HEIGHT_M` 0.22 → 0.14 m (measured with a ruler), tilt stays 0°: the camera was set level by hand; before it pointed about 10° down while the config said 0°.
+- **Why:** Without a detected floor every height comes from these values. 10° of wrong tilt lifts a point 2 m away by about 35 cm, 8 cm of wrong height shifts everything; obstacle detection and the 3D map both suffer.
+- **Found on the way:** The depth image has no values on the lab floor at all (lower half of the image black, also with the camera level): the dark floor swallows the Astra's infrared pattern. So the floor detection cannot correct the mounting here; an early "floor found, 18.5 cm" was a fit on a few stray points.
+- **Result:** Pending: 3D maps recorded before this change have wrong heights and should be deleted and scanned again.
+
+### 24.11.2026 – 3D scan faster, raw recording for the mesh along (test, with Claude)
+- **What:** Checkbox „dabei Rohaufnahme fürs 3D-Modell“ (on by default): the scan starts a raw recording itself and stops it at the end, so the images for the pc mesh are always there; with `build_mesh.py --live` the mesh grows on the pc during the scan anyway. Looking around per spot: 7 steps of 51° with 1 s standing still instead of 9 × 40° with 2 s; during the scan the 3D map takes an image on every localization tick (4 per second instead of 2).
+- **Why:** Requested: build the mesh at the same time and scan faster. Looking around took about 36 s per spot, now about 22 s.
+- **Decisions:** The localization ticks at 4 Hz, so only 4 or 2 images per second are possible; 4 only during the scan, because every image costs computing time in the tick. The status shows the computing time per image (`rechenzeit_ms`) to watch the load on the Pi. Steps stay below the camera's 58° so neighbouring views overlap and blocks still get 3 images.
+- **Result:** Pending the test on the robot.
+
+### 24.11.2026 – First big 3D scan evaluated, turning steps fixed (with Claude)
+- **Run:** `first_big_map`, goal 95 %, 14 min, 12 spots looked around at, 2105 raw images (85 MB). Ended at 90.1 % because the pose in the map got lost near the end. Computing time 23 ms per image at 4 images/s: no load problem.
+- **Result:** Clearly better than before the camera fix: walls continuous and upright over the whole floor, desks and chairs recognisable, 3D walls on the lidar walls (a quarter of the blocks within 1 cm, half within 6 cm). Walls up to about 1.35 m (camera geometry). Floor only in a few places (11 % of the blocks below 10 cm): the dark floor returns no depth.
+- **Problems found:** (1) Six look-arounds ended early: a turning step a few degrees off after three correction rounds ("fast erledigt") or out of time counted as failed, and the scan went on to the next spot without the missing directions. (2) The correction rounds cost about 1 s each, often several per step. (3) Three drives in the right-hand area ended with "hochgehoben" (lifted), which the lift detector reports when the lidar scan no longer fits the pose; nobody lifted the robot, so it is a pose problem there, not a scan problem.
+- **Fix:** During the scan the maneuver does no correction rounds (`COVERAGE_TURN_CORRECTIONS = 0`), and a step counts as soon as it turned at least half way; only "no room to turn" ends a look-around. After a lost pose the scan waits 20 s instead of 10 s for the localization to find it again.
+
+### 24.11.2026 – Live mesh of the big scan checked, floor holes filled (with Claude)
+- **Result of the live stream:** 2265 images arrived on the pc during the 90 % scan, 2189 fused; the mesh has about 1 million triangles with the floor from the 2D map. The whole floor is recognisable: closed coloured walls, rooms and corridors, desks and chairs as surfaces. Rebuilding it offline takes about 1.5 min on the pc.
+- **Problem:** The floor had holes wherever the lidar map has furniture legs or cells it never saw, so the room looked moth-eaten.
+- **Fix:** `build_mesh.py` fills gaps up to `--floor-holes` (default 4 m²) that are enclosed by floor. Gaps open to the outside stay (they may be a doorway or unmapped space).
+- **Still visible:** Walls end at about 1.35 m; some wall pieces in the right-hand room are torn into separate sheets, the same area where the localization slipped ("hochgehoben" stops).
+
+### 24.11.2026 – Walking through the 3D model (with Claude)
+- **What:** `scripts/walk_mesh.py` opens a model from `build_mesh.py` in first person: eye height 1 m, W/A/S/D to walk, arrow keys to look around, R/F for the eye height, +/- for the speed. Walls are solid (a ray in the walking direction stops you 25 cm before anything in the model), C switches that off. Starts where the robot took its first image.
+- **Why:** Requested: move through the scanned room as if walking, not only orbit around it. Good for the presentation.
+- **Decisions:** Open3D's visualizer with key callbacks; the camera is set directly every key press, so no extra library is needed (Open3D is installed for `build_mesh.py` anyway). Collision through Open3D's raycasting on the model itself, at knee and eye height.
+
+### 24.11.2026 – Driving from the 3D view, robot as a 3D model (with Claude)
+- **What:** In the 3D view on `/map`: „➜ Hierhin fahren“, then tap on the floor: the robot drives there (the same goal drive as on the 2D map, `POST /api/mapping/ziel`, with its checks: confident pose, known free space). „■ Fahrt abbrechen“ stops it. During a drive the planned path is drawn as an orange ribbon on the floor and the goal as a pin. The robot is no longer a green column of points but a small lit 3D model: chassis, top deck, four wheels, lidar, depth camera and a direction arrow.
+- **Why:** Requested: send the robot from the 3D map and a nicer look.
+- **Decisions:** The tap point is the floor (z = 0) under the finger, computed from the camera of the view; taps above the horizon are refused. Only taps count (no drag, one finger) and only with the button on, so turning the view never starts a drive. The model is drawn by a second small WebGL program for lit triangles; it shares no uniform with the block shader (the precision trap from before). Geometry built in the page, about 2,200 vertices, moved to the pose every frame.
+- **Check:** Both shader programs link in headless Chrome; the floor picking and the placed model checked numerically (tap in the middle of the view hits the point the camera looks at, robot at (1, 2) facing 90° lands correctly).
+
+### 24.11.2026 – Page switch no longer stops drives, shorter routes through doors (with Claude)
+- **Problem 1:** Drives (goal drive, 3D scan, homing, panorama) were interrupted when switching from the main page to `/map` or another tab, and showed up as stopped by hand. Cause: the main app sent an emergency stop (`stop`) whenever its window lost focus, except during the explorer's autonomous driving. Also keyboard shortcuts like Alt+D (address bar) or Ctrl+S/Ctrl+A reached the page as plain D/S/A, i.e. drive commands (in the log a real case: Q/A/D presses ended a goal drive at 13:35).
+- **Fix 1:** On leaving the window the app now always clears manual input and only sends a stop if someone was steering by hand at that moment (key or button held). Keys with Ctrl/Alt/Meta are ignored for driving. If the connection drops, the server still stops the robot; without any page open it stops after `MAP_WATCHER_WAIT_S` as before.
+- **Problem 2:** The goal drive sometimes took a much longer route than possible, e.g. through the other of the two doors.
+- **Analysis:** Re-planned 566 routes on the current `first_big_map` with the robot's trail. Compared to the shortest drivable route, 67 were more than 10 % longer, up to 65 %. The planner is fine; the price is the problem: every cell closer than 50 cm to a wall cost up to 4 times the normal price (`NAV_WALL_COST = 3`). A doorway is near a wall on both sides over its whole depth, and so are spots between chair and table legs, so a long route through open space was cheaper than the short one.
+- **Fix 2:** `NAV_WALL_COST` 3 → 1.5. Same routes: 50 instead of 67 more than 10 % longer, the two big detours (7.7 instead of 5.6 m, 5.6 instead of 4.1 m) now take the shortest way. Paths still keep `NAV_SAFETY_M` (25 cm) everywhere and 32 cm or more in 90 % of the routes (1.0 or lower would get down to 22 cm, too tight).
+- **Result:** Pending the test with the two doors on the floor.
+
+### 24.11.2026 – Planner bug: A* settled for worse routes (with Claude)
+- **Problem:** Even with the lower wall cost, a goal drive took the long way round the desks (10.7 m) instead of the short way past their left end (about 5 m), although the robot had driven through there before.
+- **Analysis:** The left gap is wide enough (passable with 39 cm to both sides, the trail through it had at least 34 cm), and the planning grid had it open. On the map of that moment the left route cost 33, the chosen one 72, so the search itself was wrong. Cause: A* estimates the remaining price as the plain distance, assuming every cell costs at least 1. Cells on the breadcrumb trail cost only half (`BREADCRUMB_COST_FACTOR`), so the estimate was too high, and A* is then no longer sure to find the cheapest route: it heads for the goal and settles for the first one that gets there.
+- **Fix:** The estimate is scaled by the cheapest drivable cell (`path_planning.py`, `Grid.search`), so it never exceeds the true price.
+- **Check:** On a frozen copy of the current map with the robot's trail, 39 random routes against an exact reference search (Dijkstra): before 38 of 39 worse than optimal, on average 14 % more expensive, at worst 58 %; after none. 18 instead of 11 ms per plan on the pc. Navigation tests (map, detour, breadcrumbs, maneuver, explorer, explorer simulation) pass.

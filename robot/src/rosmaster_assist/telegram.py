@@ -8,22 +8,47 @@ import logging
 import os
 import threading
 import uuid
-from collections.abc import Awaitable, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from . import config
 
+log = logging.getLogger(__name__)
+
 
 class TelegramError(Exception):
-    """A Telegram operation could not be completed."""
+    """A message could not be sent."""
 
 
-log = logging.getLogger(__name__)
-_notifications_paused = threading.Event()
+_state_lock = threading.RLock()
 
 
-def _credentials() -> tuple[str, str]:
+def _read_state() -> dict:
+    try:
+        with config.TELEGRAM_STATE_PATH.open(encoding="utf-8") as source:
+            data = json.load(source)
+        if (not isinstance(data, dict) or not isinstance(data.get("paused"), bool)
+                or not isinstance(data.get("offset"), int) or data["offset"] < 0):
+            raise ValueError("Invalid Telegram state")
+        return data
+    except FileNotFoundError:
+        return {"paused": False, "offset": 0}
+    except (OSError, ValueError):
+        raise TelegramError("Telegram-Zustand konnte nicht gelesen werden") from None
+
+
+def _write_state(state: dict) -> None:
+    path = config.TELEGRAM_STATE_PATH
+    temporary = path.with_suffix(".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError:
+        raise TelegramError("Telegram-Zustand konnte nicht gespeichert werden") from None
+
+
+def _secret_data() -> dict:
     try:
         with config.TELEGRAM_SECRETS_PATH.open(encoding="utf-8") as source:
             data = json.load(source)
@@ -33,7 +58,11 @@ def _credentials() -> tuple[str, str]:
         data = {}
     except (OSError, ValueError):
         raise TelegramError("Telegram-Konfiguration konnte nicht gelesen werden") from None
+    return data
 
+
+def _credentials() -> tuple[str, str]:
+    data = _secret_data()
     token = os.environ.get("TELEGRAM_BOT_TOKEN") or data.get("bot_token")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID") or data.get("chat_id")
     if not isinstance(token, str) or not token.strip() or not isinstance(chat_id, (str, int)):
@@ -44,8 +73,29 @@ def _credentials() -> tuple[str, str]:
     return token.strip(), chat_id
 
 
+def _allowed_users() -> set[int]:
+    configured = os.environ.get("TELEGRAM_ALLOWED_USER_IDS")
+    values = ([value for value in configured.split(",") if value.strip()]
+              if configured is not None else _secret_data().get("allowed_user_ids", []))
+    if not isinstance(values, list):
+        raise TelegramError("Telegram-Benutzerliste ist ungültig")
+    try:
+        if any(isinstance(value, bool) or not str(value).strip().isdigit() for value in values):
+            raise ValueError("Invalid user ID")
+        return {int(value) for value in values if int(value) > 0}
+    except (TypeError, ValueError):
+        raise TelegramError("Telegram-Benutzerliste ist ungültig") from None
+
+
 def send_message(text: str, *, markdown: bool = False) -> None:
-    """Send text or standard Markdown to the configured chat."""
+    """Send text or standard Markdown to the configured chat unless paused."""
+    with _state_lock:
+        if _read_state()["paused"]:
+            raise TelegramError("Telegram-Nachrichten sind pausiert")
+        _send_message(text, markdown=markdown)
+
+
+def _send_message(text: str, *, markdown: bool = False) -> None:
     if not isinstance(text, str) or not text.strip():
         raise TelegramError("Nachricht ist leer")
     if not isinstance(markdown, bool):
@@ -87,144 +137,188 @@ def send_message(text: str, *, markdown: bool = False) -> None:
         raise TelegramError("Telegram ist nicht erreichbar") from None
 
 
-def send_notification(text: str) -> None:
-    """Send a status message unless Telegram updates are paused."""
-    if not _notifications_paused.is_set():
-        send_message(text)
+def _request(method: str, payload: dict) -> dict:
+    token, _ = _credentials()
+    request = Request(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with urlopen(request, timeout=config.TELEGRAM_TIMEOUT_S) as response:
+            data = json.load(response)
+        if not isinstance(data, dict) or data.get("ok") is not True:
+            raise TelegramError("Telegram hat die Anfrage abgelehnt")
+        return data
+    except HTTPError as exc:
+        raise TelegramError(f"Telegram hat die Anfrage abgelehnt (HTTP {exc.code})") from None
+    except (URLError, OSError, ValueError):
+        raise TelegramError("Telegram ist nicht erreichbar") from None
 
 
-def notifications_paused() -> bool:
-    return _notifications_paused.is_set()
+class CommandService:
+    """Poll commands on a background thread without affecting robot control."""
 
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._loop = None
+        self._on_command = None
+        self._on_status = None
+        self._on_photo = None
+        self._thread: threading.Thread | None = None
+        self._username: str | None = None
+        self._bot_id: str | None = None
 
-def set_notifications_paused(paused: bool) -> None:
-    if paused:
-        _notifications_paused.set()
-    else:
-        _notifications_paused.clear()
-
-
-class TelegramBot:
-    """Poll the configured fixed chat and dispatch authorized commands."""
-
-    def __init__(
-        self,
-        on_command: Callable[[str, str], Awaitable[str | None]],
-        on_status: Callable[[], Awaitable[str]],
-        on_photo: Callable[[], Awaitable[tuple[bytes, str] | None]],
-    ) -> None:
+    def set_handlers(self, loop, on_command, on_status, on_photo) -> None:
+        self._loop = loop
         self._on_command = on_command
         self._on_status = on_status
         self._on_photo = on_photo
-        self._offset = 0
-        self._stop = asyncio.Event()
 
-    async def run(self) -> None:
-        try:
-            token, chat_id = await asyncio.to_thread(_credentials)
-        except TelegramError as exc:
-            log.warning("Telegram polling is disabled: %s", exc)
+    def _run_async(self, coroutine):
+        if self._loop is None:
+            raise TelegramError("Telegram-Befehle sind nicht bereit")
+        future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
+        return future.result(timeout=10.0)
+
+    def start(self) -> None:
+        if self._thread is not None:
             return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="telegram-commands", daemon=True)
+        self._thread.start()
 
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=config.TELEGRAM_TIMEOUT_S + 1.0)
+            if not self._thread.is_alive():
+                self._thread = None
+
+    def _loop(self) -> None:
+        last_error = None
         while not self._stop.is_set():
             try:
-                updates = await asyncio.to_thread(
-                    _get_updates, token, self._offset
-                )
-                for update in updates:
-                    update_id = update.get("update_id")
-                    if isinstance(update_id, int) and update_id >= self._offset:
-                        self._offset = update_id + 1
-                    await self._handle_update(chat_id, update)
+                if _allowed_users():
+                    self._poll()
+                last_error = None
             except TelegramError as exc:
-                log.warning("Telegram polling failed: %s", exc)
-                try:
-                    await asyncio.wait_for(
-                        self._stop.wait(),
-                        timeout=config.TELEGRAM_POLL_ERROR_DELAY_S,
-                    )
-                except TimeoutError:
-                    pass
+                if str(exc) != last_error:
+                    log.warning("Telegram commands unavailable: %s", exc)
+                    last_error = str(exc)
+            except Exception:
+                if last_error != "unexpected":
+                    log.warning("Telegram commands unavailable due to an unexpected error")
+                    last_error = "unexpected"
+            self._stop.wait(config.TELEGRAM_COMMAND_POLL_S)
 
-    async def stop(self) -> None:
-        self._stop.set()
+    def _poll(self) -> None:
+        token, chat_id = _credentials()
+        allowed = _allowed_users()
+        if not allowed:
+            return
+        bot_id = token.split(":", 1)[0]
+        if self._bot_id != bot_id:
+            self._username = None
+        if self._username is None:
+            bot = _request("getMe", {}).get("result")
+            if not isinstance(bot, dict) or not isinstance(bot.get("username"), str):
+                raise TelegramError("Telegram-Botname konnte nicht gelesen werden")
+            self._username = bot["username"].lower()
+            self._bot_id = bot_id
+        if self._stop.is_set():
+            return
+        with _state_lock:
+            state = _read_state()
+            offset = state["offset"] if state.get("bot_id") == bot_id else 0
+        updates = _request("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message"]}).get("result")
+        if not isinstance(updates, list):
+            raise TelegramError("Telegram-Befehle konnten nicht gelesen werden")
+        for update in updates:
+            if self._stop.is_set():
+                break
+            self._handle_update(update, bot_id, chat_id, allowed)
 
-    async def _handle_update(self, chat_id: str, update: dict) -> None:
+    def _handle_update(self, update: object, bot_id: str, chat_id: str, allowed: set[int]) -> None:
+        if not isinstance(update, dict) or type(update.get("update_id")) is not int or update["update_id"] < 0:
+            return
         message = update.get("message")
-        if not isinstance(message, dict):
-            return
-        chat = message.get("chat")
-        if not isinstance(chat, dict):
-            return
-        if str(chat.get("id")) != chat_id:
-            return
+        message = message if isinstance(message, dict) else {}
+        chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+        sender = message.get("from") if isinstance(message.get("from"), dict) else {}
         text = message.get("text")
-        if not isinstance(text, str):
+        parts = text.strip().split(maxsplit=1) if isinstance(text, str) and text.strip() else []
+        command = parts[0] if parts else ""
+        args = parts[1].strip() if len(parts) == 2 else ""
+        name, separator, addressed_to = command.partition("@")
+        authorized = (str(chat.get("id")) == chat_id and type(sender.get("id")) is int
+                      and sender["id"] in allowed and not sender.get("is_bot")
+                      and (not separator or addressed_to.lower() == self._username))
+        response = None
+        with _state_lock:
+            state = _read_state()
+            previous_offset = state["offset"] if state.get("bot_id") == bot_id else 0
+            if update["update_id"] < previous_offset:
+                return
+            state["bot_id"] = bot_id
+            state["offset"] = update["update_id"] + 1
+            if authorized and name == config.TELEGRAM_PAUSE_COMMAND:
+                state["paused"] = True
+                response = "Telegram-Nachrichten pausiert. Mit /resume wieder aktivieren."
+            elif authorized and name == config.TELEGRAM_RESUME_COMMAND:
+                state["paused"] = False
+                response = "Telegram-Nachrichten wieder aktiviert."
+            elif authorized and name == config.TELEGRAM_STATUS_COMMAND:
+                response = None
+            _write_state(state)
+        if authorized and response is None:
+            try:
+                if name == "/help":
+                    response = (
+                        "Befehle: /status, /photo, /pause, /resume, /stop, "
+                        "/follow_pause, /follow_resume, /follow_stop, "
+                        "/play <YouTube-Link>, /music_pause, /music_stop, /music_status"
+                    )
+                elif name == "/status" and self._on_status is not None:
+                    response = self._run_async(self._on_status())
+                elif name == "/photo" and self._on_photo is not None:
+                    photo = self._run_async(self._on_photo())
+                    if photo is None:
+                        response = "Noch kein aktuelles Kamerabild."
+                    else:
+                        send_photo(photo[0], photo[1])
+                elif name.startswith("/") and self._on_command is not None:
+                    response = self._run_async(self._on_command(name, args))
+            except TelegramError as exc:
+                response = str(exc)
+            except Exception:
+                log.exception("Telegram command failed: %s", name)
+                response = "Der Befehl konnte nicht ausgeführt werden."
+        if response is not None:
+            try:
+                _send_message(response)
+            except TelegramError as exc:
+                log.warning("Telegram command confirmation failed: %s", exc)
+
+
+def send_notification(text: str) -> None:
+    """Send an automatic status message unless Telegram is paused."""
+    with _state_lock:
+        if _read_state()["paused"]:
             return
-
-        command = text.strip().split(maxsplit=1)
-        name = command[0].split("@", 1)[0].lower()
-        args = command[1].strip() if len(command) == 2 else ""
-
-        try:
-            if name == "/pause":
-                set_notifications_paused(True)
-                reply = "Telegram-Meldungen pausiert."
-            elif name == "/resume":
-                set_notifications_paused(False)
-                reply = "Telegram-Meldungen fortgesetzt."
-            elif name == "/status":
-                reply = await self._on_status()
-            elif name == "/photo":
-                photo = await self._on_photo()
-                if photo is None:
-                    reply = "Noch kein aktuelles Kamerabild."
-                else:
-                    await asyncio.to_thread(send_photo, photo[0], photo[1])
-                    return
-            elif name == "/help":
-                reply = (
-                    "Befehle: /status, /photo, /pause, /resume, /stop, "
-                    "/follow_pause, /follow_resume, /follow_stop, "
-                    "/play <YouTube-Link>, /music_pause, /music_stop, /music_status"
-                )
-            else:
-                reply = await self._on_command(name, args)
-            if reply:
-                await asyncio.to_thread(send_message, reply)
-        except TelegramError as exc:
-            await asyncio.to_thread(send_message, str(exc))
-        except Exception:
-            log.exception("Telegram command failed: %s", name)
-            await asyncio.to_thread(send_message, "Der Befehl konnte nicht ausgeführt werden.")
+        _send_message(text)
 
 
-def _get_updates(token: str, offset: int) -> list[dict]:
-    payload = {
-        "offset": offset,
-        "timeout": config.TELEGRAM_POLL_TIMEOUT_S,
-        "allowed_updates": ["message"],
-    }
-    request = Request(
-        f"https://api.telegram.org/bot{token}/getUpdates",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urlopen(
-            request,
-            timeout=config.TELEGRAM_POLL_TIMEOUT_S + config.TELEGRAM_TIMEOUT_S,
-        ) as response:
-            result = json.load(response)
-    except HTTPError as exc:
-        raise TelegramError(f"Telegram hat die Abfrage abgelehnt (HTTP {exc.code})") from None
-    except (URLError, OSError, ValueError):
-        raise TelegramError("Telegram ist nicht erreichbar") from None
-    if not isinstance(result, dict) or result.get("ok") is not True:
-        raise TelegramError("Telegram hat die Abfrage abgelehnt")
-    updates = result.get("result")
-    return updates if isinstance(updates, list) else []
+def notifications_paused() -> bool:
+    with _state_lock:
+        return _read_state()["paused"]
+
+
+def set_notifications_paused(paused: bool) -> None:
+    with _state_lock:
+        state = _read_state()
+        state["paused"] = bool(paused)
+        _write_state(state)
 
 
 def send_photo(data: bytes, mime: str = "image/jpeg") -> None:

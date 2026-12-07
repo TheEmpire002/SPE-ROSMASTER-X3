@@ -95,6 +95,12 @@
     .pano-box { width: min(1100px, 100%); }
     .pano-box canvas { width: 100%; height: min(55vh, 420px); border-radius: 10px; border: 1px solid var(--border); background: #101720; cursor: grab; touch-action: none; }
     .pano-box canvas.dragging { cursor: grabbing; }
+    .raum-box { width: min(1300px, 100%); }
+    .raum-box canvas { width: 100%; height: min(74vh, 760px); border-radius: 10px; border: 1px solid var(--border); background: #0b1016; cursor: grab; touch-action: none; display: block; }
+    .raum-box canvas.dragging { cursor: grabbing; }
+    .raum-box canvas.ziel { cursor: crosshair; }
+    #raumZiel.aktiv { background: var(--accent, #3ec46d); color: #08110c; }
+    .raum-box .check { margin: 0; white-space: nowrap; }
     @media (max-width: 900px) {
       .layout { grid-template-columns: 1fr; }
       .canvas-wrap { min-height: 420px; height: 58vh; }
@@ -178,7 +184,6 @@
               <button id="fotoHier" type="button" disabled>📷 Foto hier</button>
               <button id="fotoZeigen" type="button">Fotos ausblenden</button>
             </div>
-            <label class="check"><input type="checkbox" id="fotoAuto" disabled> beim Fahren automatisch fotografieren</label>
             <div class="button-row" style="margin-top:9px">
               <select id="panoKamera" aria-label="Kamera fürs Panorama" disabled></select>
               <button id="panoStart" type="button" disabled>🔄 Rundum-Panorama hier</button>
@@ -188,6 +193,28 @@
               <input type="range" id="panoNeigung" min="-30" max="60" step="1" value="15" style="flex:1">
               <span id="panoNeigungWert">15°</span></label>
             <div class="help" id="panoText" style="margin-top:7px">Dreht sich einmal im Kreis und setzt die Fotos zu einem 360°-Bild zusammen. Braucht etwas Platz rundherum.</div>
+          </div>
+
+          <div class="full">
+            <label>3D-Karte</label>
+            <div class="help" id="raumText">3D-Karte: keine Angaben.</div>
+            <div class="button-row" style="margin-top:9px">
+              <button id="raumAufnahme" type="button" disabled>● 3D aufnehmen</button>
+              <button id="raumZeigen" type="button" disabled>🧊 3D-Ansicht</button>
+            </div>
+            <div class="help" style="margin-top:7px">Die Tiefenkamera misst beim Fahren den Raum in 3-cm-Blöcken mit, solange er weiß, wo er ist. Langsam fahren und drehen, bis etwa 3 m Abstand.</div>
+            <label class="check" style="margin-top:9px">Selbst scannen bis
+              <input type="number" id="raumScanZiel" min="1" max="100" step="5" value="80" style="width:58px"> % der Wände, höchstens
+              <input type="number" id="raumScanMin" min="1" max="120" step="5" value="20" style="width:58px"> min</label>
+            <div class="button-row" style="margin-top:7px">
+              <button id="raumScanStart" type="button" disabled>🤖 3D-Scan starten</button>
+            </div>
+            <label class="check"><input type="checkbox" id="raumScanRoh" checked> dabei Rohaufnahme fürs 3D-Modell (Mesh am PC)</label>
+            <label class="check"><input type="checkbox" id="raumAbdeckung"> erfasste (grün) und fehlende (rot) Wände auf der Karte zeigen</label>
+            <div class="help" id="raumScanText" style="margin-top:6px">Fährt in der geladenen Karte von selbst zu den Stellen, von denen er die meisten noch fehlenden Wände sieht, und dreht sich dort langsam einmal um sich selbst. Braucht eine sichere Lage in der Karte. Jede Eingabe von Hand stoppt ihn.</div>
+            <button id="raumRoh" class="secondary" type="button" style="margin-top:9px" disabled>⏺ Rohaufnahme fürs 3D-Modell</button>
+            <div id="raumRohListe" class="saved-list" style="margin-top:7px"></div>
+            <div class="help" style="margin-top:6px">Speichert Tiefen- und Farbbilder mit Position. Als ZIP herunterladen, dann am PC: <code>python scripts/build_mesh.py rohaufnahme_….zip</code> rechnet daraus ein farbiges 3D-Modell (.ply). Live beim Fahren: <code>python scripts/build_mesh.py --live 10.42.0.62</code></div>
           </div>
 
           <details class="erst full" id="erstBox">
@@ -270,6 +297,22 @@
           <button id="fotoLoeschen" class="stop" type="button">Löschen</button>
           <button id="fotoZu" type="button">Schließen</button>
         </div>
+      </div>
+    </div>
+    <div class="foto-ansicht" id="raumAnsicht" hidden>
+      <div class="foto-box raum-box">
+        <canvas id="raumCanvas" aria-label="3D-Karte"></canvas>
+        <div class="foto-zeile">
+          <span id="raumInfo"></span>
+          <label class="check"><input type="checkbox" id="raumFarbe" checked> echte Farben</label>
+          <label class="check"><input type="checkbox" id="raumFlaechen" checked> Flächen</label>
+          <label class="check">Höhe bis <input type="range" id="raumHoehe" min="0.2" max="2.2" step="0.05" value="2.2" style="width:130px"> <span id="raumHoeheWert">2.20 m</span></label>
+          <button id="raumZiel" type="button" disabled>➜ Hierhin fahren</button>
+          <button id="raumZielStop" class="stop" type="button" disabled>■ Fahrt abbrechen</button>
+          <button id="raumLoeschen" class="stop" type="button">Löschen</button>
+          <button id="raumZu" type="button">Schließen</button>
+        </div>
+        <div class="help">Ziehen: drehen · Rechts ziehen oder Umschalt + Ziehen: verschieben · Mausrad / zwei Finger: Zoom · Doppelklick: einpassen · echte Farben aus dem Farbbild, sonst Farbe = Höhe (blau Boden, rot oben) · Flächen: runde Scheiben entlang der Oberfläche, sonst Würfel · „➜ Hierhin fahren“, dann auf den Boden tippen: er fährt dorthin (orange: Ziel und geplanter Weg)</div>
       </div>
     </div>
     <div class="foto-ansicht" id="panoAnsicht" hidden>
@@ -515,6 +558,15 @@
         if (!localization || !mapPayload) return;
         const o = localization.ortung || {};
         for (const [x, y] of localization.luecken || []) drawDot(x, y, '#f0a020', 4);
+        if ($('raumAbdeckung').checked && scan.coverage) {
+          for (const [x, y] of scan.coverage.gesehen || []) drawDot(x, y, '#3ec46d', 1.6);
+          for (const [x, y] of scan.coverage.fehlt || []) drawDot(x, y, '#ff4d4d', 1.6);
+        }
+        const sc = localization.raumscan;
+        if (sc && sc.aktiv) {
+          for (const [x, y] of sc.besucht || []) drawDot(x, y, '#c58cff', 4);
+          if (sc.naechste) drawDot(sc.naechste[0], sc.naechste[1], '#e0b0ff', 6);
+        }
         drawLine(localization.spur, '#4fa3ff', 2);
         // way-back trail: one line per unbroken piece, strict crumbs solid
         let piece = [];
@@ -742,14 +794,11 @@
           photos = [];
           $('fotoText').textContent = 'Fotos aus (keine Kamera oder in config.py abgeschaltet).';
           $('fotoHier').disabled = true;
-          $('fotoAuto').disabled = true;
           return;
         }
-        $('fotoAuto').disabled = false;
-        $('fotoAuto').checked = !!f.auto;
         $('fotoHier').disabled = !f.karte || !o.sicher;
         $('fotoText').textContent = f.karte
-          ? `${f.anzahl} Fotos in „${f.karte}“` + (f.auto ? ' · fotografiert beim Fahren' : '')
+          ? `${f.anzahl} Fotos in „${f.karte}“`
             + (f.fehler ? ` · ${f.fehler}` : '')
           : 'Keine Karte, in der er seine Lage kennt -- Fotos gehören immer zu einer Karte.';
         if (f.stand === photoStand && f.karte === photoMap) return;
@@ -797,6 +846,10 @@
         field.classList.toggle('unsicher', !!o.karte && !o.sicher);
         // Driving only with a confident pose; "Hier stehe ich" works with any map.
         const canDrive = !!o.karte && !!o.sicher && !driveActive;
+        room.canDrive = canDrive;
+        $('raumZiel').disabled = !canDrive;
+        $('raumZielStop').disabled = !drive.aktiv;
+        if (!canDrive && room.goalMode) setRoomGoal(false);
         $('zielModus').disabled = !canDrive;
         $('heimButton').disabled = !canDrive;
         $('poseModus').disabled = !o.karte;
@@ -814,6 +867,8 @@
             ? `Missionsstart gesetzt · ${(d.brotkrumen || []).length ? 'Spur wird aufgezeichnet' : 'noch keine Spur'}`
             : 'Missionsstart setzen, losfahren -- „Zurück“ fährt auf der gefahrenen Spur dorthin zurück.';
         syncPhotos(d.fotos);
+        syncRoom3d(d.raum3d, o);
+        syncScan(d.raumscan, o);
         syncPanorama(d.panorama, o, canDrive);
         draw();
       }
@@ -1145,11 +1200,6 @@
         $('fotoZeigen').textContent = showPhotos ? 'Fotos ausblenden' : 'Fotos zeigen';
         draw();
       });
-      $('fotoAuto').addEventListener('change', async (event) => {
-        try {
-          await api('/api/mapping/fotos/auto', { method: 'POST', body: JSON.stringify({ aktiv: event.target.checked }) });
-        } catch (error) { message(error.message, true); }
-      });
       $('panoStart').addEventListener('click', async () => {
         try {
           const kamera = $('panoKamera').value || null;
@@ -1251,6 +1301,650 @@
           });
           message(`Karte „${result.name}“ gespeichert (${result.width} × ${result.height}).`);
           refreshSavedMaps();
+        } catch (error) { message(error.message, true); }
+      });
+
+      // --- 3D map (mapping/room3d.py): blocks drawn as square points with WebGL,
+      // no library -- the robot's network has no internet for a CDN
+      const room = {
+        brief: null, loadedStand: null, loading: false, gl: null, prog: null, buf: null,
+        robotBuf: null, count: 0, voxel: 0.05, maxZ: 2.2, bounds: null, useColor: true, surfaces: true,
+        yaw: -2.3, pitch: 0.75, dist: 8, target: [0, 0, 0.5], frame: 0, refreshTimer: null,
+        // robot model and goal: a second program for lit triangles
+        meshProg: null, meshBuf: null, goalMode: false, canDrive: false, cam: null,
+      };
+
+      let rawKey = null;
+      // 3d scan: state from the server and the wall points for the overlay
+      const scan = { state: null, coverage: null, loading: false, time: 0 };
+
+      async function loadRawList() {
+        try {
+          const d = await api('/api/mapping/raum3d/roh');
+          const list = $('raumRohListe');
+          if (!d.sitzungen.length) {
+            list.replaceChildren();
+            return;
+          }
+          list.replaceChildren(...d.sitzungen.map((s) => {
+            const item = document.createElement('div');
+            item.className = 'saved-item';
+            const text = document.createElement('span');
+            text.textContent = `${s.name} · ${s.bilder} Bilder · ${s.mb} MB` + (s.name === d.laeuft ? ' · läuft' : '');
+            const zip = document.createElement('a');
+            zip.href = `/api/mapping/raum3d/roh/${encodeURIComponent(s.name)}.zip`;
+            zip.textContent = 'ZIP';
+            zip.style.color = 'var(--blue)';
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.textContent = 'Löschen';
+            del.addEventListener('click', async () => {
+              if (!window.confirm(`Rohaufnahme ${s.name} löschen?`)) return;
+              try {
+                await api(`/api/mapping/raum3d/roh/${encodeURIComponent(s.name)}`, { method: 'DELETE' });
+                loadRawList();
+              } catch (error) { message(error.message, true); }
+            });
+            item.append(text, zip, del);
+            return item;
+          }));
+        } catch (error) { message(`Rohaufnahmen: ${error.message}`, true); }
+      }
+
+      function syncScan(sc, o) {
+        scan.state = sc;
+        const button = $('raumScanStart');
+        const text = $('raumScanText');
+        if (!sc) { button.disabled = true; return; }
+        const running = !!sc.aktiv;
+        button.disabled = running ? false : (!sc.verfuegbar || !o.karte || !o.sicher || driveActive);
+        button.textContent = running ? '■ 3D-Scan stoppen' : '🤖 3D-Scan starten';
+        button.classList.toggle('stop', running);
+        if (running) {
+          const min = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+          text.textContent = `${sc.text || 'läuft'} · Ziel ${Math.round(sc.ziel_prozent)} %`
+            + (sc.prozent != null ? ` · jetzt ${sc.prozent.toFixed(0)} %` : '')
+            + ` · ${sc.stellen} Stellen · ${min(sc.dauer_s || 0)} (noch ${min(sc.rest_s || 0)})`
+            + (sc.roh ? ' · Rohaufnahme läuft mit' : '');
+        } else if (!sc.verfuegbar) {
+          text.textContent = '3D-Scan geht nur mit Tiefenkamera und Lidar.';
+        } else if (sc.grund) {
+          text.textContent = `Letzter 3D-Scan: ${sc.grund}` + (sc.prozent != null ? ` · ${sc.prozent.toFixed(0)} % der Wände erfasst` : '');
+        }
+        // the overlay follows the scan; otherwise only now and then
+        const every = running ? 4000 : 15000;
+        if ((running || $('raumAbdeckung').checked) && Date.now() - scan.time > every) loadCoverage();
+      }
+
+      async function loadCoverage() {
+        if (scan.loading) return;
+        scan.loading = true;
+        scan.time = Date.now();
+        try {
+          scan.coverage = await api('/api/mapping/raum3d/abdeckung');
+          draw();
+        } catch (error) { scan.coverage = null; }
+        finally { scan.loading = false; }
+      }
+
+      function syncRoom3d(r, o) {
+        room.brief = r;
+        const roh = (r && r.roh) || { aktiv: false, bilder: 0 };
+        $('raumRoh').disabled = !r || !r.verfuegbar;
+        $('raumRoh').textContent = roh.aktiv ? `■ Rohaufnahme stoppen (${roh.bilder} Bilder)` : '⏺ Rohaufnahme fürs 3D-Modell';
+        $('raumRoh').classList.toggle('stop', !!roh.aktiv);
+        // reload the list when the recording starts/stops or the map changes, and
+        // every 25 images while it runs
+        const key = `${r && r.karte}|${roh.aktiv}|${Math.floor(roh.bilder / 25)}`;
+        if (key !== rawKey) {
+          rawKey = key;
+          loadRawList();
+        }
+        const text = $('raumText');
+        if (!r || !r.verfuegbar) {
+          text.textContent = '3D aus (keine Tiefenkamera oder in config.py abgeschaltet).';
+          $('raumAufnahme').disabled = true;
+          $('raumZeigen').disabled = !r || !r.anzahl;
+          return;
+        }
+        $('raumAufnahme').disabled = false;
+        $('raumAufnahme').textContent = r.aufnahme ? '■ 3D-Aufnahme stoppen' : '● 3D aufnehmen';
+        $('raumAufnahme').classList.toggle('stop', !!r.aufnahme);
+        $('raumZeigen').disabled = !r.anzahl;
+        text.textContent = r.karte
+          ? `${r.anzahl.toLocaleString('de-DE')} Blöcke in „${r.karte}“ · ${r.text}` + (r.fehler ? ` · ${r.fehler}` : '')
+            + (r.live ? ` · ${r.live === 1 ? 'ein PC baut' : `${r.live} PCs bauen`} live mit` : '')
+            + (r.aufnahme && r.rechenzeit_ms != null ? ` · ${r.bilder_pro_s} Bilder/s, ${r.rechenzeit_ms} ms je Bild` : '')
+          : `Keine Karte, in der er seine Lage kennt -- ${r.text}`;
+        if (!$('raumAnsicht').hidden) drawRoom();
+      }
+
+      const ROOM_VS = `
+        attribute vec3 aPos;
+        attribute vec4 aCol;
+        attribute vec4 aNor;
+        uniform mat4 uMvp; uniform mat4 uView; uniform float uVoxel; uniform float uScale; uniform float uMaxZ;
+        // same precision as in the fragment shader, else strict browsers refuse to link
+        uniform mediump float uSurfaces;
+        varying float vH; varying float vCut; varying vec4 vCol; varying vec3 vNv; varying float vHasN;
+        void main() {
+          vec3 p = (aPos + 0.5) * uVoxel;
+          vH = p.z;
+          vCol = aCol;
+          vCut = p.z > uMaxZ ? 1.0 : 0.0;
+          // normal in view space: the disc is squashed along it on screen
+          vHasN = (uSurfaces > 0.5 && aNor.w > 0.5) ? 1.0 : 0.0;
+          vNv = normalize(mat3(uView) * (aNor.xyz + vec3(0.0, 0.0, 1e-4)));
+          gl_Position = uMvp * vec4(p, 1.0);
+          // discs a bit larger than the block, so neighbours close the surface
+          float grow = uSurfaces > 0.5 ? 1.7 : 1.2;
+          gl_PointSize = clamp(uVoxel * uScale / gl_Position.w * grow, 1.5, 64.0);
+        }`;
+      const ROOM_FS = `
+        precision mediump float;
+        varying float vH; varying float vCut; varying vec4 vCol; varying vec3 vNv; varying float vHasN;
+        uniform vec4 uFixed; uniform float uUseColor; uniform float uSurfaces;
+        vec3 heightColor(float t) {
+          t = clamp(t, 0.0, 1.0);
+          vec3 a = vec3(0.16, 0.30, 0.75), b = vec3(0.15, 0.75, 0.85), c = vec3(0.35, 0.85, 0.35);
+          vec3 d = vec3(0.95, 0.85, 0.25), e = vec3(0.92, 0.35, 0.30);
+          if (t < 0.25) return mix(a, b, t / 0.25);
+          if (t < 0.5) return mix(b, c, (t - 0.25) / 0.25);
+          if (t < 0.75) return mix(c, d, (t - 0.5) / 0.25);
+          return mix(d, e, (t - 0.75) / 0.25);
+        }
+        void main() {
+          if (vCut > 0.5) discard;
+          bool real = uUseColor > 0.5 && vCol.a > 0.5;
+          vec3 col = uFixed.a > 0.0 ? uFixed.rgb : (real ? vCol.rgb : heightColor(vH / 2.0));
+          float shade = 1.0;
+          if (uSurfaces > 0.5) {
+            // round disc; with a normal an ellipse: seen from the side it gets thin
+            vec2 d = gl_PointCoord * 2.0 - 1.0;
+            d.y = -d.y;
+            if (vHasN > 0.5) {
+              vec2 m = vNv.xy;
+              float l = length(m);
+              float squash = max(abs(vNv.z), 0.25);
+              if (l > 1e-3) {
+                m /= l;
+                float a = dot(d, m) / squash;
+                float b = dot(d, vec2(-m.y, m.x));
+                if (a * a + b * b > 1.0) discard;
+              } else if (dot(d, d) > 1.0) discard;
+              // light from above the viewer: surfaces facing it brighter
+              shade = 0.55 + 0.45 * abs(dot(vNv, normalize(vec3(0.3, 0.6, 0.75))));
+            } else if (dot(d, d) > 1.0) discard;
+          } else {
+            vec2 q = abs(gl_PointCoord - 0.5);
+            // a darker rim keeps single blocks readable; softer on real colours
+            shade = max(q.x, q.y) > 0.40 ? (real ? 0.8 : 0.62) : 1.0;
+          }
+          gl_FragColor = vec4(col * shade, 1.0);
+        }`;
+
+      const MESH_VS = `
+        attribute vec3 aPos; attribute vec3 aNor; attribute vec3 aCol;
+        uniform mat4 uMvp;
+        varying vec3 vCol;
+        void main() {
+          vec3 light = normalize(vec3(0.35, 0.5, 0.8));
+          float shade = 0.45 + 0.55 * max(dot(normalize(aNor), light), 0.0);
+          vCol = aCol * shade;
+          gl_Position = uMvp * vec4(aPos, 1.0);
+        }`;
+      const MESH_FS = `
+        precision mediump float;
+        varying vec3 vCol;
+        void main() { gl_FragColor = vec4(vCol, 1.0); }`;
+
+      // --- schematic robot model (yahboom x3 proportions), goal and path ---
+      // every vertex: x, y, z, nx, ny, nz, r, g, b (robot frame: x forward, y left)
+      function meshBox(out, x0, x1, y0, y1, z0, z1, col) {
+        const faces = [
+          [[1, 0, 0], [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]]],
+          [[-1, 0, 0], [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]]],
+          [[0, 1, 0], [[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]]],
+          [[0, -1, 0], [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]],
+          [[0, 0, 1], [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]],
+          [[0, 0, -1], [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]]],
+        ];
+        for (const [n, q] of faces) {
+          for (const i of [0, 1, 2, 0, 2, 3]) out.push(...q[i], ...n, ...col);
+        }
+      }
+      // cylinder along z (axis 'z') or along y (axis 'y', wheels)
+      function meshCylinder(out, cx, cy, cz, r, h, axis, col, seg = 16) {
+        const at = (a, s) => axis === 'z'
+          ? [cx + r * Math.cos(a), cy + r * Math.sin(a), cz + s * h / 2]
+          : [cx + r * Math.cos(a), cy + s * h / 2, cz + r * Math.sin(a)];
+        const nAt = (a) => axis === 'z' ? [Math.cos(a), Math.sin(a), 0] : [Math.cos(a), 0, Math.sin(a)];
+        const cap = (s) => axis === 'z' ? [0, 0, s] : [0, s, 0];
+        const mid = (s) => axis === 'z' ? [cx, cy, cz + s * h / 2] : [cx, cy + s * h / 2, cz];
+        for (let i = 0; i < seg; i++) {
+          const a0 = i / seg * Math.PI * 2, a1 = (i + 1) / seg * Math.PI * 2;
+          const p = [at(a0, -1), at(a1, -1), at(a1, 1), at(a0, 1)];
+          for (const [k, a] of [[0, a0], [1, a1], [2, a1], [0, a0], [2, a1], [3, a0]]) out.push(...p[k], ...nAt(a), ...col);
+          out.push(...mid(1), ...cap(1), ...col, ...at(a0, 1), ...cap(1), ...col, ...at(a1, 1), ...cap(1), ...col);
+          out.push(...mid(-1), ...cap(-1), ...col, ...at(a1, -1), ...cap(-1), ...col, ...at(a0, -1), ...cap(-1), ...col);
+        }
+      }
+      let robotModel = null;
+      function robotModelVertices() {
+        if (robotModel) return robotModel;
+        const v = [];
+        const body = [0.16, 0.2, 0.26], deck = [0.15, 0.85, 0.47], tyre = [0.08, 0.08, 0.09];
+        const rim = [0.55, 0.58, 0.62], dark = [0.05, 0.05, 0.06], lens = [0.25, 0.55, 1.0];
+        meshBox(v, -0.15, 0.15, -0.085, 0.085, 0.045, 0.085, body);       // chassis
+        meshBox(v, -0.13, 0.13, -0.095, 0.095, 0.085, 0.1, deck);          // top deck
+        for (const wx of [-0.1, 0.1]) {
+          for (const wy of [-0.115, 0.115]) {
+            meshCylinder(v, wx, wy, 0.04, 0.04, 0.04, 'y', tyre);          // mecanum wheels
+            meshCylinder(v, wx, wy + Math.sign(wy) * 0.021, 0.04, 0.022, 0.003, 'y', rim);
+          }
+        }
+        meshBox(v, -0.03, 0.03, -0.03, 0.03, 0.1, 0.115, body);            // lidar base
+        meshCylinder(v, -0.0, 0.0, 0.13, 0.035, 0.03, 'z', dark);          // rplidar
+        meshCylinder(v, -0.0, 0.0, 0.15, 0.02, 0.012, 'z', [0.85, 0.2, 0.2]);
+        meshBox(v, 0.115, 0.15, -0.07, 0.07, 0.115, 0.15, dark);           // depth camera
+        for (const ly of [-0.045, 0.0, 0.045]) meshBox(v, 0.15, 0.153, ly - 0.008, ly + 0.008, 0.125, 0.14, lens);
+        // heading arrow on the floor
+        const a = [0.75, 1.0, 0.8];
+        for (const p of [[0.2, 0.06], [0.2, -0.06], [0.33, 0]]) v.push(p[0], p[1], 0.006, 0, 0, 1, ...a);
+        robotModel = v;
+        return v;
+      }
+      // robot model at the map pose (x, y, heading rad)
+      function placedRobot(px, py, heading) {
+        const src = robotModelVertices(), out = new Array(src.length);
+        const c = Math.cos(heading), s = Math.sin(heading);
+        for (let i = 0; i < src.length; i += 9) {
+          out[i] = px + c * src[i] - s * src[i + 1];
+          out[i + 1] = py + s * src[i] + c * src[i + 1];
+          out[i + 2] = src[i + 2];
+          out[i + 3] = c * src[i + 3] - s * src[i + 4];
+          out[i + 4] = s * src[i + 3] + c * src[i + 4];
+          out[i + 5] = src[i + 5];
+          for (let k = 6; k < 9; k++) out[i + k] = src[i + k];
+        }
+        return out;
+      }
+      // planned path as a flat ribbon, goal as a pin
+      function goalVertices(drive) {
+        const v = [];
+        const orange = [1.0, 0.6, 0.15];
+        const path = (drive && drive.aktiv && drive.weg) || [];
+        for (let i = 0; i + 1 < path.length; i++) {
+          const [x0, y0] = path[i], [x1, y1] = path[i + 1];
+          const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+          const nx = -(y1 - y0) / len * 0.025, ny = (x1 - x0) / len * 0.025;
+          const q = [[x0 + nx, y0 + ny], [x0 - nx, y0 - ny], [x1 - nx, y1 - ny], [x1 + nx, y1 + ny]];
+          for (const k of [0, 1, 2, 0, 2, 3]) v.push(q[k][0], q[k][1], 0.012, 0, 0, 1, ...orange);
+        }
+        const goal = drive && drive.aktiv && drive.ziel;
+        if (goal) {
+          meshCylinder(v, goal[0], goal[1], 0.006, 0.12, 0.01, 'z', orange, 24);
+          meshCylinder(v, goal[0], goal[1], 0.2, 0.008, 0.4, 'z', [0.95, 0.95, 0.95], 8);
+          meshCylinder(v, goal[0], goal[1], 0.42, 0.04, 0.04, 'z', orange, 12);
+        }
+        return v;
+      }
+      function drawMesh(gl, vertices, mvp) {
+        if (!vertices.length) return;
+        gl.useProgram(room.meshProg);
+        gl.uniformMatrix4fv(gl.getUniformLocation(room.meshProg, 'uMvp'), false, new Float32Array(mvp));
+        gl.bindBuffer(gl.ARRAY_BUFFER, room.meshBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
+        const loc = (n) => gl.getAttribLocation(room.meshProg, n);
+        const attrs = [[loc('aPos'), 0], [loc('aNor'), 12], [loc('aCol'), 24]];
+        for (const [l, off] of attrs) {
+          gl.enableVertexAttribArray(l);
+          gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 36, off);
+        }
+        gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 9);
+        for (const [l] of attrs) gl.disableVertexAttribArray(l);
+      }
+
+      function roomGl() {
+        if (room.gl) return room.gl;
+        const gl = $('raumCanvas').getContext('webgl', { antialias: false });
+        if (!gl) throw new Error('Der Browser kann kein WebGL');
+        const shader = (type, src) => {
+          const s = gl.createShader(type);
+          gl.shaderSource(s, src);
+          gl.compileShader(s);
+          if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+          return s;
+        };
+        const prog = gl.createProgram();
+        gl.attachShader(prog, shader(gl.VERTEX_SHADER, ROOM_VS));
+        gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, ROOM_FS));
+        gl.linkProgram(prog);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+        room.gl = gl;
+        room.prog = prog;
+        room.buf = gl.createBuffer();
+        room.robotBuf = gl.createBuffer();
+        // lit triangles for the robot model, the goal and the path; shading in the
+        // vertex shader, so the two shaders share no uniform
+        const meshProg = gl.createProgram();
+        gl.attachShader(meshProg, shader(gl.VERTEX_SHADER, MESH_VS));
+        gl.attachShader(meshProg, shader(gl.FRAGMENT_SHADER, MESH_FS));
+        gl.linkProgram(meshProg);
+        if (!gl.getProgramParameter(meshProg, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(meshProg));
+        room.meshProg = meshProg;
+        room.meshBuf = gl.createBuffer();
+        return gl;
+      }
+
+      // column-major 4x4 helpers, enough for one orbit camera
+      function perspective(fovy, aspect, near, far) {
+        const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+        return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];
+      }
+      function lookAt(eye, at, up) {
+        const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        const norm = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+        const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        const z = norm(sub(eye, at)), x = norm(cross(up, z)), y = cross(z, x);
+        return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1];
+      }
+      function multiply(a, b) {
+        const out = new Array(16).fill(0);
+        for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+          for (let k = 0; k < 4; k++) out[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
+        }
+        return out;
+      }
+
+      function fitRoom() {
+        const b = room.bounds;
+        if (!b) return;
+        room.target = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, 0.6];
+        room.dist = Math.max(3, Math.hypot(b[3] - b[0], b[4] - b[1]) * 0.9);
+      }
+
+      async function loadRoom() {
+        if (room.loading) return;
+        room.loading = true;
+        try {
+          const stand = room.brief ? room.brief.stand : null;
+          const response = await fetch('/api/mapping/raum3d/bloecke', { cache: 'no-store' });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          // 16 bytes per block: int16 ix, iy, iz, 0, uint8 r, g, b, a, int8 nx, ny, nz, n
+          const raw = await response.arrayBuffer();
+          const data = new Int16Array(raw);
+          const gl = roomGl();
+          gl.bindBuffer(gl.ARRAY_BUFFER, room.buf);
+          gl.bufferData(gl.ARRAY_BUFFER, raw, gl.STATIC_DRAW);
+          room.count = raw.byteLength / 16;
+          room.voxel = (room.brief && room.brief.voxel_m) || 0.05;
+          const first = room.bounds === null;
+          if (room.count) {
+            const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+            for (let i = 0; i < data.length; i += 8) {
+              for (let k = 0; k < 3; k++) {
+                const v = data[i + k] * room.voxel;
+                if (v < b[k]) b[k] = v;
+                if (v > b[k + 3]) b[k + 3] = v;
+              }
+            }
+            room.bounds = b;
+            if (first) fitRoom();
+          }
+          room.loadedStand = stand;
+          drawRoom();
+        } catch (error) {
+          message(`3D-Karte: ${error.message}`, true);
+        } finally {
+          room.loading = false;
+        }
+      }
+
+      function drawRoom() {
+        if (room.frame) return;
+        room.frame = requestAnimationFrame(() => {
+          room.frame = 0;
+          renderRoom();
+        });
+      }
+
+      function renderRoom() {
+        if (!room.gl || $('raumAnsicht').hidden) return;
+        const gl = room.gl, c = $('raumCanvas');
+        const ratio = window.devicePixelRatio || 1;
+        const w = Math.round(c.clientWidth * ratio), h = Math.round(c.clientHeight * ratio);
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+        gl.viewport(0, 0, w, h);
+        gl.clearColor(0.043, 0.063, 0.086, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.DEPTH_TEST);
+        gl.useProgram(room.prog);
+        const fovy = 50 * Math.PI / 180;
+        const eye = [
+          room.target[0] + room.dist * Math.cos(room.pitch) * Math.cos(room.yaw),
+          room.target[1] + room.dist * Math.cos(room.pitch) * Math.sin(room.yaw),
+          room.target[2] + room.dist * Math.sin(room.pitch),
+        ];
+        const viewM = lookAt(eye, room.target, [0, 0, 1]);
+        const mvp = multiply(perspective(fovy, w / h, 0.05, 200), viewM);
+        const u = (n) => gl.getUniformLocation(room.prog, n);
+        gl.uniformMatrix4fv(u('uMvp'), false, new Float32Array(mvp));
+        gl.uniformMatrix4fv(u('uView'), false, new Float32Array(viewM));
+        gl.uniform1f(u('uSurfaces'), room.surfaces ? 1 : 0);
+        gl.uniform1f(u('uScale'), h / (2 * Math.tan(fovy / 2)));
+        gl.uniform1f(u('uMaxZ'), room.maxZ);
+        const pos = gl.getAttribLocation(room.prog, 'aPos');
+        const col = gl.getAttribLocation(room.prog, 'aCol');
+        const nor = gl.getAttribLocation(room.prog, 'aNor');
+        gl.enableVertexAttribArray(pos);
+        gl.enableVertexAttribArray(col);
+        gl.enableVertexAttribArray(nor);
+        // the blocks: int16 indices straight from the server, scaled in the shader
+        gl.uniform1f(u('uVoxel'), room.voxel);
+        gl.uniform4f(u('uFixed'), 0, 0, 0, 0);
+        gl.uniform1f(u('uUseColor'), room.useColor ? 1 : 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, room.buf);
+        gl.vertexAttribPointer(pos, 3, gl.SHORT, false, 16, 0);
+        gl.vertexAttribPointer(col, 4, gl.UNSIGNED_BYTE, true, 16, 8);
+        // nx, ny, nz and has-normal as signed normalized bytes (has = 127 -> 1.0)
+        gl.vertexAttribPointer(nor, 4, gl.BYTE, true, 16, 12);
+        if (room.count) gl.drawArrays(gl.POINTS, 0, room.count);
+        // the robot has no colour or normal attribute: constants instead
+        gl.disableVertexAttribArray(col);
+        gl.vertexAttrib4f(col, 0, 0, 0, 0);
+        gl.disableVertexAttribArray(nor);
+        gl.vertexAttrib4f(nor, 0, 0, 0, 0);
+        gl.disableVertexAttribArray(pos);
+        // the robot as a small model, plus goal and planned path of a running drive
+        const p = localization && localization.ortung && localization.ortung.pose;
+        const meshVerts = goalVertices(localization && localization.fahrt);
+        if (p) meshVerts.push(...placedRobot(p.x, p.y, p.winkel * Math.PI / 180));
+        drawMesh(gl, meshVerts, mvp);
+        room.cam = { eye, target: room.target.slice(), fovy, aspect: w / h };
+        const r = room.brief;
+        $('raumInfo').textContent = `${room.count.toLocaleString('de-DE')} Blöcke à ${Math.round(room.voxel * 100)} cm`
+          + (r && r.bloecke_gesamt ? ` · ${Math.round(100 * r.mit_farbe / r.bloecke_gesamt)} % mit Farbe` : '')
+          + (r && r.karte ? ` · Karte „${r.karte}“` : '') + (r && r.aufnahme ? ' · nimmt auf' : '');
+      }
+
+      // point on the floor (z = 0) under a tap on the 3d canvas, or null
+      function floorPoint(clientX, clientY) {
+        const cam = room.cam, c = $('raumCanvas');
+        if (!cam) return null;
+        const r = c.getBoundingClientRect();
+        const nx = ((clientX - r.left) / r.width) * 2 - 1, ny = 1 - ((clientY - r.top) / r.height) * 2;
+        const norm = (a) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
+        const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        const f = norm([cam.target[0] - cam.eye[0], cam.target[1] - cam.eye[1], cam.target[2] - cam.eye[2]]);
+        const right = norm(cross(f, [0, 0, 1]));
+        const up = cross(right, f);
+        const t = Math.tan(cam.fovy / 2);
+        const d = [0, 1, 2].map((k) => f[k] + nx * t * cam.aspect * right[k] + ny * t * up[k]);
+        if (d[2] > -1e-4) return null;  // looking above the horizon
+        const s = -cam.eye[2] / d[2];
+        return [cam.eye[0] + s * d[0], cam.eye[1] + s * d[1]];
+      }
+
+      function setRoomGoal(on) {
+        room.goalMode = !!on && room.canDrive;
+        $('raumZiel').classList.toggle('aktiv', room.goalMode);
+        $('raumCanvas').classList.toggle('ziel', room.goalMode);
+        if (room.goalMode) message('Auf den Boden tippen, wohin er fahren soll (Ziehen dreht weiter die Ansicht).');
+      }
+
+      async function driveToRoomPoint(clientX, clientY) {
+        const point = floorPoint(clientX, clientY);
+        if (!point) { message('Bitte auf den Boden tippen, nicht in den Himmel.', true); return; }
+        setRoomGoal(false);
+        const [x, y] = point;
+        try {
+          setLocalization(await api('/api/mapping/ziel', { method: 'POST', body: JSON.stringify({ x, y }) }));
+          message(`Fahrt zu (${x.toFixed(2)}, ${y.toFixed(2)}) gestartet.`);
+        } catch (error) { message(error.message, true); }
+      }
+
+      function openRoom() {
+        $('raumAnsicht').hidden = false;
+        try { roomGl(); } catch (error) { message(`3D-Ansicht: ${error.message}`, true); closeRoom(); return; }
+        loadRoom();
+        // while open: fetch again when new blocks came in, at most every few seconds
+        clearInterval(room.refreshTimer);
+        room.refreshTimer = setInterval(() => {
+          if (room.brief && room.brief.stand !== room.loadedStand) loadRoom();
+        }, 4000);
+      }
+
+      function closeRoom() {
+        $('raumAnsicht').hidden = true;
+        clearInterval(room.refreshTimer);
+        room.refreshTimer = null;
+      }
+
+      (() => {
+        const c = $('raumCanvas');
+        const pointers = new Map();
+        let last = null, pinch = null, tap = null;
+        c.addEventListener('contextmenu', (e) => e.preventDefault());
+        c.addEventListener('pointerdown', (e) => {
+          c.setPointerCapture(e.pointerId);
+          pointers.set(e.pointerId, [e.clientX, e.clientY]);
+          // a tap (no drag, one finger, left button) can set a goal
+          tap = pointers.size === 1 && e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+          last = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey };
+          c.classList.add('dragging');
+        });
+        c.addEventListener('pointermove', (e) => {
+          if (!pointers.has(e.pointerId)) return;
+          pointers.set(e.pointerId, [e.clientX, e.clientY]);
+          if (pointers.size === 2) {
+            const [a, b] = [...pointers.values()];
+            const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+            if (pinch) room.dist = Math.min(150, Math.max(0.5, room.dist * pinch / d));
+            pinch = d;
+            drawRoom();
+            return;
+          }
+          if (!last) return;
+          const dx = e.clientX - last.x, dy = e.clientY - last.y;
+          last.x = e.clientX;
+          last.y = e.clientY;
+          if (last.pan) {
+            // move the target in the ground plane, scaled with the distance
+            const k = room.dist / c.clientHeight;
+            const sx = -Math.sin(room.yaw), sy = Math.cos(room.yaw);
+            const fx = -Math.cos(room.yaw), fy = -Math.sin(room.yaw);
+            room.target[0] -= (dx * sx - dy * fx) * k;
+            room.target[1] -= (dx * sy - dy * fy) * k;
+          } else {
+            room.yaw -= dx * 0.008;
+            room.pitch = Math.min(1.55, Math.max(0.05, room.pitch + dy * 0.008));
+          }
+          drawRoom();
+        });
+        const up = (e) => {
+          if (e.type === 'pointerup' && tap && pointers.size === 1 && room.goalMode
+              && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8) {
+            driveToRoomPoint(e.clientX, e.clientY);
+          }
+          if (pointers.size > 1) tap = null;
+          pointers.delete(e.pointerId);
+          if (pointers.size < 2) pinch = null;
+          if (!pointers.size) { last = null; c.classList.remove('dragging'); }
+        };
+        c.addEventListener('pointerup', up);
+        c.addEventListener('pointercancel', up);
+        c.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          room.dist = Math.min(150, Math.max(0.5, room.dist * Math.exp(e.deltaY * 0.0015)));
+          drawRoom();
+        }, { passive: false });
+        c.addEventListener('dblclick', () => { fitRoom(); drawRoom(); });
+        window.addEventListener('resize', drawRoom);
+      })();
+
+      $('raumZeigen').addEventListener('click', openRoom);
+      $('raumZiel').addEventListener('click', () => setRoomGoal(!room.goalMode));
+      $('raumZielStop').addEventListener('click', async () => {
+        try { setLocalization(await api('/api/mapping/ziel/stop', { method: 'POST' })); }
+        catch (error) { message(error.message, true); }
+      });
+      $('raumZu').addEventListener('click', closeRoom);
+      $('raumAnsicht').addEventListener('click', (event) => { if (event.target === $('raumAnsicht')) closeRoom(); });
+      window.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('raumAnsicht').hidden) closeRoom(); });
+      $('raumFlaechen').addEventListener('change', () => {
+        room.surfaces = $('raumFlaechen').checked;
+        drawRoom();
+      });
+      $('raumFarbe').addEventListener('change', () => {
+        room.useColor = $('raumFarbe').checked;
+        drawRoom();
+      });
+      $('raumHoehe').addEventListener('input', () => {
+        room.maxZ = Number($('raumHoehe').value);
+        $('raumHoeheWert').textContent = `${room.maxZ.toFixed(2)} m`;
+        drawRoom();
+      });
+      $('raumRoh').addEventListener('click', async () => {
+        const on = !(room.brief && room.brief.roh && room.brief.roh.aktiv);
+        try {
+          syncRoom3d(await api('/api/mapping/raum3d/roh', { method: 'POST', body: JSON.stringify({ aktiv: on }) }));
+          message(on ? 'Rohaufnahme läuft: langsam durch den Raum fahren und drehen, alles einmal aus 1-3 m ansehen.'
+            : 'Rohaufnahme gestoppt -- unten als ZIP herunterladen.');
+        } catch (error) { message(error.message, true); }
+      });
+      $('raumScanStart').addEventListener('click', async () => {
+        if (scan.state && scan.state.aktiv) {
+          try { setLocalization(await api('/api/mapping/raum3d/scan/stop', { method: 'POST' })); }
+          catch (error) { message(error.message, true); }
+          return;
+        }
+        const request = { ziel_prozent: Number($('raumScanZiel').value), max_minuten: Number($('raumScanMin').value),
+                          roh: $('raumScanRoh').checked };
+        try {
+          setLocalization(await api('/api/mapping/raum3d/scan', { method: 'POST', body: JSON.stringify(request) }));
+          message(`3D-Scan startet: er fährt selbst, bis ${request.ziel_prozent} % der Wände erfasst sind. Platz lassen!`);
+        } catch (error) { message(error.message, true); }
+      });
+      $('raumAbdeckung').addEventListener('change', () => {
+        if ($('raumAbdeckung').checked) loadCoverage(); else draw();
+      });
+      $('raumAufnahme').addEventListener('click', async () => {
+        const on = !(room.brief && room.brief.aufnahme);
+        try {
+          syncRoom3d(await api('/api/mapping/raum3d/aufnahme', { method: 'POST', body: JSON.stringify({ aktiv: on }) }));
+          message(on ? '3D-Aufnahme läuft: die Tiefenkamera ist an. Langsam fahren und drehen.'
+            : '3D-Aufnahme gestoppt -- die Tiefenkamera geht aus, wenn sie sonst niemand braucht.');
+        } catch (error) { message(error.message, true); }
+      });
+      $('raumLoeschen').addEventListener('click', async () => {
+        if (!window.confirm('Die 3D-Karte dieser Karte löschen?')) return;
+        try {
+          syncRoom3d(await api('/api/mapping/raum3d', { method: 'DELETE' }));
+          room.bounds = null;
+          await loadRoom();
+          message('3D-Karte gelöscht.');
         } catch (error) { message(error.message, true); }
       });
 

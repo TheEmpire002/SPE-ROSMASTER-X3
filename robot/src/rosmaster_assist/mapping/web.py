@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import queue
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from .. import config
 from .manager import MappingManager
 
 log = logging.getLogger(__name__)
@@ -43,6 +47,7 @@ class LiveRequest(BaseModel):
 
 
 class PhotoAutoRequest(BaseModel):
+    # on/off body, used by /api/mapping/raum3d/aufnahme
     aktiv: bool
 
 
@@ -55,6 +60,15 @@ class PanoramaRequest(BaseModel):
     kamera: str | None = None
     # tilt (deg, + = up) for the camera on the servo; missing = the last one
     neigung: float | None = Field(default=None, ge=-90.0, le=90.0)
+
+
+class ScanRequest(BaseModel):
+    # share of the walls (%) to see in 3d, and the time limit (min)
+    # missing = COVERAGE_DEFAULT_PCT, COVERAGE_MAX_MIN
+    ziel_prozent: float | None = Field(default=None, ge=1.0, le=100.0)
+    max_minuten: float | None = Field(default=None, ge=1.0, le=600.0)
+    # also a raw recording for the pc mesh (scripts/build_mesh.py), stopped at the end
+    roh: bool = False
 
 
 def create_mapping_router(manager: MappingManager | None = None, drive=None) -> APIRouter:
@@ -272,12 +286,6 @@ def create_mapping_router(manager: MappingManager | None = None, drive=None) -> 
             raise HTTPException(status_code=409, detail=result)
         return result
 
-    @router.post("/api/mapping/fotos/auto")
-    async def photos_auto(request: PhotoAutoRequest) -> dict[str, Any]:
-        photos = _photos()
-        photos.auto = request.aktiv
-        return photos.brief()
-
     @router.delete("/api/mapping/fotos/{photo_id}")
     async def photos_delete(photo_id: str) -> dict[str, Any]:
         if not _photos().delete(photo_id):
@@ -301,12 +309,162 @@ def create_mapping_router(manager: MappingManager | None = None, drive=None) -> 
         control.cancel_panorama("vom Nutzer abgebrochen")
         return control.display()
 
+    # --- 3d map (mapping/room3d.py) ---
+
+    def _room3d():
+        room = getattr(_control(), "room3d", None)
+        if room is None:
+            raise HTTPException(status_code=503, detail="3D-Karte ist nicht eingerichtet.")
+        return room
+
+    @router.get("/api/mapping/raum3d")
+    async def room3d_status() -> dict[str, Any]:
+        return _room3d().brief()
+
+    @router.get("/api/mapping/raum3d/bloecke", include_in_schema=False)
+    async def room3d_blocks() -> Response:
+        # binary: int16 triplets (ix, iy, iz), json would be ten times larger
+        data = await run_in_threadpool(_room3d().blocks)
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/mapping/raum3d/aufnahme")
+    async def room3d_recording(request: PhotoAutoRequest) -> dict[str, Any]:
+        room = _room3d()
+        if request.aktiv and not room.available:
+            raise HTTPException(status_code=409, detail="Keine Tiefenkamera -- 3D-Aufnahme geht nicht.")
+        room.set_recording(request.aktiv)
+        return room.brief()
+
+    @router.post("/api/mapping/raum3d/roh")
+    async def room3d_raw(request: PhotoAutoRequest) -> dict[str, Any]:
+        room = _room3d()
+        if request.aktiv:
+            error = room.start_raw()
+            if error:
+                raise HTTPException(status_code=409, detail=error)
+        else:
+            room.stop_raw()
+        return room.brief()
+
+    @router.get("/api/mapping/raum3d/roh")
+    async def room3d_raw_list() -> dict[str, Any]:
+        return await run_in_threadpool(_room3d().raw_sessions)
+
+    @router.get("/api/mapping/raum3d/roh/{session}.zip", include_in_schema=False)
+    async def room3d_raw_zip(session: str) -> FileResponse:
+        room = _room3d()
+        if room.raw_running(session):
+            raise HTTPException(status_code=409, detail="Rohaufnahme läuft noch -- erst stoppen.")
+        try:
+            path = await run_in_threadpool(room.raw_zip, session)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"ZIP ging nicht: {exc}") from exc
+        if path is None:
+            raise HTTPException(status_code=404, detail="Rohaufnahme nicht gefunden.")
+        return FileResponse(path, media_type="application/zip", filename=f"rohaufnahme_{session}.zip",
+                            background=BackgroundTask(os.unlink, path))
+
+    @router.delete("/api/mapping/raum3d/roh/{session}")
+    async def room3d_raw_delete(session: str) -> dict[str, Any]:
+        if not await run_in_threadpool(_room3d().delete_raw, session):
+            raise HTTPException(status_code=404, detail="Rohaufnahme nicht gefunden.")
+        return {"geloescht": session}
+
+    @router.post("/api/mapping/raum3d/scan")
+    async def room3d_scan_start(request: ScanRequest) -> dict[str, Any]:
+        control = _control()
+        goal = config.COVERAGE_DEFAULT_PCT if request.ziel_prozent is None else request.ziel_prozent
+        error = control.start_scan(goal, request.max_minuten, request.roh)
+        if error:
+            raise HTTPException(status_code=409, detail=error)
+        return control.display()
+
+    @router.post("/api/mapping/raum3d/scan/stop")
+    async def room3d_scan_stop() -> dict[str, Any]:
+        control = _control()
+        control.cancel_scan("vom Nutzer abgebrochen")
+        return control.display()
+
+    @router.get("/api/mapping/raum3d/abdeckung")
+    async def room3d_coverage() -> dict[str, Any]:
+        scan = getattr(_control(), "scan", None)
+        if scan is None:
+            raise HTTPException(status_code=503, detail="3D-Scan ist nicht eingerichtet.")
+        return await run_in_threadpool(scan.coverage)
+
+    @router.delete("/api/mapping/raum3d")
+    async def room3d_clear() -> dict[str, Any]:
+        room = _room3d()
+        await run_in_threadpool(room.clear)
+        return room.brief()
+
     @router.get("/api/mapping/fotos/{name}/{filename}", include_in_schema=False)
     async def photos_file(name: str, filename: str) -> FileResponse:
         path = _photos().file(name, filename)
         if path is None:
             raise HTTPException(status_code=404, detail="Foto nicht gefunden.")
         return FileResponse(path, media_type="image/jpeg")
+
+    @router.websocket("/api/mapping/raum3d/live")
+    async def room3d_live(websocket: WebSocket) -> None:
+        """Live images for building the mesh on a pc (scripts/build_mesh.py --live):
+        text json {"type": "meta"|"status", ...}, binary = one image (room3d.encode_live)"""
+        from .room3d import encode_live
+
+        room = getattr(drive, "room3d", None) if drive is not None else None
+        await websocket.accept()
+        if room is None or not room.available:
+            await websocket.send_json({"type": "fehler", "text": "Keine Tiefenkamera oder 3D-Karte aus"})
+            await websocket.close()
+            return
+        q = room.add_live()
+        sent_meta = None
+        index = 0
+        last_status = 0.0
+        gone = asyncio.Event()
+
+        async def watch() -> None:
+            # the client sends nothing; receive() only returns when it leaves
+            try:
+                while True:
+                    message = await websocket.receive()
+                    if message.get("type") == "websocket.disconnect":
+                        break
+            except Exception:
+                pass
+            gone.set()
+
+        watcher = asyncio.create_task(watch())
+        try:
+            while not gone.is_set():
+                try:
+                    item = await asyncio.to_thread(q.get, True, config.MAP3D_LIVE_WAIT_S)
+                except queue.Empty:
+                    item = None  # nothing new: a status line now and then
+                if gone.is_set():
+                    break
+                loop_time = asyncio.get_running_loop().time()
+                if item is None:
+                    if loop_time - last_status >= config.MAP3D_LIVE_STATUS_S:
+                        last_status = loop_time
+                        brief = room.brief()
+                        await websocket.send_json({"type": "status", "text": brief["text"],
+                                                   "karte": brief["karte"]})
+                    continue
+                if item["meta"] is not sent_meta:
+                    sent_meta = item["meta"]
+                    await websocket.send_json({"type": "meta", **sent_meta})
+                data = await asyncio.to_thread(encode_live, item, index)
+                index += 1
+                await websocket.send_bytes(data)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        except Exception:
+            log.warning("3D live stream ended with an error", exc_info=True)
+        finally:
+            watcher.cancel()
+            room.remove_live(q)
 
     @router.websocket("/api/mapping/ws")
     async def mapping_websocket(websocket: WebSocket) -> None:

@@ -32,6 +32,10 @@ from .. import config, settings
 from .. import telegram
 from ..recording import Recorder
 from ..diagnostics import Diagnostics, LogBuffer
+from ..health import Healthbot
+from ..health.live import ConditionView
+from ..health.simulation import SCENES, Simulation
+from ..test_runs import TestRuns
 from ..drive.base import DriveBase
 from ..audio.mukke import Mukke, MukkeError, check_link
 from ..interaction import speech as sp
@@ -40,8 +44,10 @@ from ..interaction.speech import SpeechRecognition
 from ..interaction.voice import Voice
 from ..mapping.live_mapper import LiveMapper
 from ..mapping.live_store import LiveStore
+from ..mapping.coverage_scan import CoverageScan
 from ..mapping.panorama import Panorama
 from ..mapping.photos import MapPhotos
+from ..mapping.room3d import Room3D
 from ..mapping.manager import MappingManager
 from ..mapping.web import create_mapping_router
 from ..interaction.behavior import Interaction
@@ -68,6 +74,7 @@ from ..safety import CollisionGuard, DriveGuard, SafetyWatchdog
 from ..sensors.camera import CameraService, create_cameras
 from ..sensors.camera_tilt import CameraTilt
 from ..sensors.lidar import LidarService, create_lidar
+from ..sensors.objects import ObjectDetection
 from ..sensors.people import PersonDetection
 from ..sensors.pose import SKELETON, PoseDetection
 from ..sensors.depth import create_depth
@@ -266,14 +273,19 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     # Person detection and pose detection (gestures, follow) both look
     # through the person camera (C270), see docs/interaction.md.
     person_camera = cameras.get(config.PERSON_CAMERA, camera)
-    people = PersonDetection(person_camera)
+    pose = PoseDetection(person_camera, mock=use_mock_camera)
+    # person boxes come from the pose detection on the hailo when it works, hog is the fallback
+    people = PersonDetection(person_camera, pose=pose)
+    # objects (chair, table, ...) on the hailo through the c270
+    # (OBJECTS_CAMERA); they name the lidar obstacles and fill the object view
+    objects = ObjectDetection(cameras.get(config.OBJECTS_CAMERA, camera), follow=people)
+    detection.labels_source = objects.angle_labels
     explorer = Explorer(
         watchdog, lidar, detection, people, odometry=odometry,
         mapping_drive=MappingDrive(scan_odometry, localization=localization, planner=planner),
         obstacles=obstacles, depth=depth,
     )
     maneuver = Maneuver(watchdog, driver, lidar)
-    pose = PoseDetection(person_camera, mock=use_mock_camera)
     mukke = Mukke()
     # Voice and music share the speaker: while the robot speaks, the music
     # pauses and afterwards resumes at the same position.
@@ -295,6 +307,29 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     # only stop and "Musik aus" count, otherwise the singing turns into
     # commands.
     speech = SpeechRecognition(mock=use_mock_camera, voice=voice, mukke=mukke)
+
+    # test runs for /tests collect microphone, pose and person data for later
+    # analysis; finished runs and healthbot checks are saved and uploaded to
+    # the testdaten branch so they can be read without the robot
+    test_runs = TestRuns(
+        pose=pose, people=people, camera=person_camera, cameras=cameras,
+        lidar=lidar, voice=voice, speech=speech, mock=use_mock_camera, watchdog=watchdog,
+    )
+    # healthbot gets its own homing so its drives to a spot do not show up as
+    # "Heimfahrt"; map localization and planner are shared, only one drives
+    healthbot = Healthbot(
+        watchdog, odometry,
+        Homing(watchdog, odometry, localizer, localization=localization, planner=planner),
+        lidar=lidar, pose=pose, voice=voice, speech=speech, mukke=mukke,
+        report=hub.broadcast, on_finished=test_runs.save_health_record,
+    )
+    condition_view = ConditionView(pose, people, healthbot)
+    # scenes (lying person) only exist in the simulation: pose and mock lidar
+    # see the same imaginary person
+    health_sim = None
+    if use_mock_camera and true_pose_source is not None:
+        raw_lidar = getattr(lidar, "_lidar", None)
+        health_sim = Simulation(pose, true_pose_source, getattr(raw_lidar, "set_obstacles", None))
 
     # The diagnostics page also shows the server messages. An old buffer
     # (create_app called a second time, e.g. in tests) is replaced, otherwise
@@ -318,6 +353,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         }
         watchdog.recording = recording
 
+    telegram_commands = telegram.CommandService()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
@@ -336,6 +373,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             camera.start()
         people.start()
         pose.start()  # only computes once the interaction runs
+        objects.start()  # only computes while the view is open or people are looked for
         if depth is not None:
             depth.start()  # camera stays off until a drive needs it
         voice.start()
@@ -362,14 +400,21 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             log.exception("Main map could not be loaded -- always-on mapping stays off")
         diagnostics.start()
         asyncio.get_running_loop().set_exception_handler(diagnostics.loop_error)
+        if not use_mock_camera:
+            telegram_commands.set_handlers(
+                asyncio.get_running_loop(),
+                _telegram_command,
+                _telegram_status,
+                _telegram_photo,
+            )
+            telegram_commands.start()
 
-        telegram_task = asyncio.create_task(telegram_bot.run())
-        diagnostics.watch_task(telegram_task, "Telegram", endless=True)
         status_task = asyncio.create_task(
             _status_loop(
                 hub, watchdog, driver, odometry, homing, localizer, guard,
                 explorer, detection, lidar, people, interaction, voice, speech, maneuver,
-                map_control=map_control, camera_tilt=camera_tilt,
+                map_control=map_control, healthbot=healthbot, camera_tilt=camera_tilt,
+                objects=objects,
             )
         )
         speech_task = asyncio.create_task(_speech_loop())
@@ -377,7 +422,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         match_task = asyncio.create_task(_match_loop(localizer))
         hw_task = asyncio.create_task(
             _hardware_loop(hub, watchdog, driver, homing, explorer, interaction, maneuver,
-                           map_control=map_control)
+                           map_control=map_control, healthbot=healthbot)
         )
         pulse_task = asyncio.create_task(_pulse_loop(diagnostics))
         map_task = asyncio.create_task(map_control.tick_loop(_loop_error))
@@ -409,8 +454,6 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                 rec_task.cancel()
             # Order matters: first end status messages, then the watchdog
             # (which stops the robot), then disconnect the hardware.
-            telegram_task.cancel()
-            await telegram_bot.stop()
             status_task.cancel()
             odo_task.cancel()
             match_task.cancel()
@@ -421,7 +464,11 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             explorer.cancel("Server wird beendet")
             maneuver.cancel("Server wird beendet")
             interaction.cancel("Server wird beendet")
+            healthbot.shutdown()
+            condition_view.release()
+            test_runs.shutdown()
             await watchdog.shutdown()
+            await asyncio.to_thread(telegram_commands.stop)
             # Only after stopping: shutting down the container can take a
             # while, and an error in it (Docker already gone, or not present
             # at all on the laptop) must not prevent disconnecting the
@@ -435,6 +482,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             scan_odometry.stop("immer")
             people.stop()
             pose.stop()
+            objects.stop()
+            map_control.room3d.close()
             camera_tilt.stop()
             mukke.stop()
             speech.stop()
@@ -478,6 +527,10 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         live_mapper=live_mapper, live_store=LiveStore(mapping_manager.map_service),
         scan_odometry=scan_odometry,
     )
+    map_control.also_cancel.append(healthbot.cancel)
+    # mapping drives take over the wheels; other test runs keep going
+    map_control.also_cancel.append(lambda reason=None: test_runs.drives and test_runs.stop(reason))
+
     photo_camera = cameras.get(config.MAP_PHOTO_CAMERA, camera)
     map_control.photos = MapPhotos(
         mapping_manager.map_service.storage_dir, localization, photo_camera, odometry=odometry,
@@ -492,9 +545,18 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             return "Interaktion fährt"
         return None
 
+    # 3d map from the depth camera at the map pose (mapping/room3d.py)
+    map_control.room3d = Room3D(
+        mapping_manager.map_service.storage_dir, localization, depth, odometry=odometry,
+        color_camera=cameras.get(config.MAP3D_COLOR_CAMERA) if config.MAP3D_COLOR_CAMERA else None,
+    )
     map_control.panorama = Panorama(
         map_control.photos, maneuver, localization, cameras, busy=_other_drive,
         tilt=camera_tilt, tilt_camera=config.PERSON_CAMERA,
+    )
+    map_control.scan = CoverageScan(
+        map_control.room3d, localization, homing, maneuver,
+        corridor=lambda: map_control.crumbs.corridor(strict=False), busy=_other_drive,
     )
     app.state.map_control = map_control
     app.include_router(create_mapping_router(mapping_manager, map_control))
@@ -519,6 +581,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                         msg, watchdog, driver, hub, odometry, homing, localizer, guard,
                         explorer, interaction, voice, speech, recording,
                         maneuver=maneuver, sender=ws, map_control=map_control,
+                        healthbot=healthbot, test_runs=test_runs,
                         camera_tilt=camera_tilt,
                     )
                 except Exception:
@@ -549,10 +612,150 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                     explorer.cancel("Verbindung verloren")
                 maneuver.cancel("Verbindung verloren")
                 interaction.cancel("Verbindung verloren")
+                healthbot.cancel("Verbindung verloren")
+                if test_runs.drives:
+                    # spinning wheels nobody watches any more
+                    test_runs.stop("Verbindung verloren")
                 if with_map:
                     map_control.check_watchers("Verbindung verloren")
                 else:
                     watchdog.stop()
+
+    # --- Healthbot ---
+
+    @app.get("/healthbot/status")
+    async def healthbot_status() -> dict[str, Any]:
+        return {
+            **healthbot.status(),
+            "simulation": health_sim.status() if health_sim is not None else None,
+            "szenen": list(SCENES) if health_sim is not None else [],
+        }
+
+    # --- Page /zustand: live view of the condition detection ---
+
+    @app.get("/zustand/status")
+    async def condition_status() -> dict[str, Any]:
+        """What the condition detection sees right now; keeps the pose detection on."""
+        condition_view.touch()
+        # a little later than the lease, so a page that keeps asking always renews in time
+        asyncio.get_running_loop().call_later(
+            config.CONDITION_VIEW_LEASE_S + 0.5, condition_view.release_if_idle)
+        return condition_view.status()
+
+    @app.post("/zustand/benchmark")
+    async def condition_benchmark(request: Request) -> JSONResponse:
+        """Store a pose model comparison from scripts/bench_pose.py for the page."""
+        try:
+            data = await request.json()
+        except ValueError:
+            return JSONResponse({"fehler": "kein JSON"}, status_code=400)
+        error = condition_view.save_benchmark(data)
+        if error:
+            return JSONResponse({"fehler": error}, status_code=400)
+        return JSONResponse({"ok": True})
+
+    @app.post("/healthbot/simulation")
+    async def healthbot_simulation(request: Request) -> JSONResponse:
+        if health_sim is None:
+            return JSONResponse({"fehler": "Simulation gibt es nur mit --mock"}, status_code=404)
+        body = await _json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        x, y = body.get("x"), body.get("y")
+        if (x is not None and not _is_number(x)) or (y is not None and not _is_number(y)):
+            return JSONResponse({"fehler": "x und y müssen Zahlen sein"}, status_code=400)
+        try:
+            health_sim.set(body.get("szene"), x, y)
+        except ValueError as exc:
+            return JSONResponse({"fehler": str(exc)}, status_code=400)
+        return JSONResponse(health_sim.status())
+
+    # --- Test runs ---
+
+    @app.get("/tests/katalog")
+    async def tests_catalog() -> dict[str, Any]:
+        return TestRuns.catalog()
+
+    @app.get("/tests/status")
+    async def tests_status() -> dict[str, Any]:
+        return test_runs.status()
+
+    @app.get("/tests/liste")
+    async def tests_list() -> dict[str, Any]:
+        # reads many small files from the sd card, not in the event loop
+        return {"laeufe": await asyncio.to_thread(test_runs.list_runs)}
+
+    @app.post("/tests/start")
+    async def tests_start(request: Request) -> JSONResponse:
+        body = await _json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        test_id = body.get("test")
+        test = next((t for t in test_runs.catalog()["tests"] if t["id"] == test_id), None)
+        if test is not None and test.get("faehrt"):
+            # only one program steers the wheels
+            busy = [homing.active, explorer.active, interaction.active, maneuver.active,
+                    healthbot.active, healthbot.watch]
+            if any(busy):
+                return JSONResponse({"fehler": "Erst die laufende Fahrt beenden (oder die Wache ausschalten)."},
+                                    status_code=400)
+        error = test_runs.start(test_id, podest=bool(body.get("podest")))
+        if error is not None:
+            return JSONResponse({"fehler": error}, status_code=400)
+        return JSONResponse(test_runs.status())
+
+    @app.post("/tests/stop")
+    async def tests_stop() -> JSONResponse:
+        test_runs.stop()
+        return JSONResponse(test_runs.status())
+
+    @app.post("/tests/notiz")
+    async def tests_note(request: Request) -> JSONResponse:
+        body = await _json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        error = await asyncio.to_thread(test_runs.set_note, body.get("name"), body.get("text"))
+        if error is not None:
+            return JSONResponse({"fehler": error}, status_code=400)
+        return JSONResponse({"ok": True})
+
+    @app.get("/tests/zip")
+    async def tests_zip(name: str = Query("")) -> Response:
+        data = await asyncio.to_thread(test_runs.zip_bytes, name)
+        if data is None:
+            return JSONResponse({"fehler": "Lauf nicht gefunden"}, status_code=404)
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name) or "lauf"
+        return Response(
+            data, media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{safe}.zip"'},
+        )
+
+    @app.post("/tests/hochladen")
+    async def tests_upload(request: Request) -> JSONResponse:
+        body = await _json_body(request, allow_empty=True)
+        if isinstance(body, JSONResponse):
+            return body
+        names = body.get("namen")
+        if names is not None and (
+            not isinstance(names, list) or not all(isinstance(n, str) for n in names)
+        ):
+            return JSONResponse({"fehler": "namen muss eine Liste von Namen sein"}, status_code=400)
+        # git push takes seconds, not in the event loop
+        return JSONResponse(await asyncio.to_thread(test_runs.upload, names))
+
+    @app.post("/tests/loeschen")
+    async def tests_delete(request: Request) -> JSONResponse:
+        body = await _json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        names = body.get("namen")
+        # deleting everything needs an explicit flag, an empty body must not wipe the folder
+        if body.get("alle") is True and names is None:
+            names = None
+        elif not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+            return JSONResponse({"fehler": "namen (Liste von Namen) oder alle: true angeben"}, status_code=400)
+        result = await asyncio.to_thread(test_runs.delete, names)
+        return JSONResponse(result, status_code=200 if result["ok"] or result["geloescht"] else 400)
 
     # --- Camera ---
     #
@@ -642,9 +845,17 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             # Views of the depth camera -- a separate list because they are not
             # cameras with role and settings (the settings page lists "kameras").
             "tiefe": [
-                {"name": "tiefe", "kamera": "Tiefe", "basis": "/tiefe"},
-                {"name": "tiefe-ueber", "kamera": "Tiefe + Farbbild", "basis": "/tiefe/ueberlagert"},
+                # quelle (new 23.11.): the camera whose tile shows this view
+                {"name": "tiefe", "kamera": "Tiefe", "basis": "/tiefe",
+                 "quelle": config.DEPTH_OVERLAY_CAMERA},
+                {"name": "tiefe-ueber", "kamera": "Tiefe + Farbbild", "basis": "/tiefe/ueberlagert",
+                 "quelle": config.DEPTH_OVERLAY_CAMERA},
             ] if depth is not None else [],
+            # camera image with boxes and names of the detected objects (new 23.11.)
+            "objekte": [
+                {"name": "objekte", "kamera": "Objekte (KI)", "basis": "/objekte",
+                 "quelle": objects.camera_name},
+            ] if objects.available or objects.camera_name is not None else [],
             "kameras": [
                 {
                     **k.status(),
@@ -785,6 +996,63 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         data = await asyncio.to_thread(_depth_jpeg, b, overlay)
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
+    # --- object view: camera image with boxes and names -----------------------
+
+    def _objects_stream():
+        if objects.camera_name is None:
+            return Response("Keine Kamera für die Objekterkennung", status_code=503)
+        # every watcher subscribes on its own: closing one view does not
+        # stop the detection for another
+        who = f"ansicht-{next(watcher_ids)}"
+
+        async def images():
+            objects.activate(True, who)
+            last = None
+            try:
+                while True:
+                    result = await asyncio.to_thread(objects.annotated_jpeg)
+                    if result is not None and result[1] != last:
+                        data, last = result
+                        yield (
+                            f"--{BOUNDARY}\r\nContent-Type: image/jpeg\r\n"
+                            f"Content-Length: {len(data)}\r\n\r\n".encode() + data + b"\r\n"
+                        )
+                    await asyncio.sleep(1.0 / max(1.0, config.OBJECTS_STREAM_FPS))
+            finally:
+                objects.activate(False, who)
+
+        return StreamingResponse(
+            images(),
+            media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    objects_off_timers: list = []
+
+    @app.get("/objekte/stream")
+    async def objects_stream():
+        """Camera image with boxes and names of the detected objects (MJPEG)."""
+        return _objects_stream()
+
+    @app.get("/objekte/snapshot")
+    async def objects_snapshot():
+        # snapshots (safari) come in quick succession: keep the detection on
+        # until none has been fetched for a while
+        objects.activate(True, "ansicht-einzelbild")
+        for old in objects_off_timers:
+            old.cancel()
+        objects_off_timers[:] = [asyncio.get_running_loop().call_later(
+            config.OBJECTS_SNAPSHOT_HOLD_S, objects.activate, False, "ansicht-einzelbild")]
+        result = await asyncio.to_thread(objects.annotated_jpeg)
+        if result is None:
+            return Response("Noch kein Bild", status_code=503)
+        return Response(result[0], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/objekte/status")
+    async def objects_status():
+        """Whether the object detection runs, and what it sees right now."""
+        return {**objects.status(), "objekte": objects.objects()}
+
     @app.get("/tiefe/stream")
     async def depth_stream():
         """Depth image as MJPEG: red near, blue far, magenta obstacle."""
@@ -832,7 +1100,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     @app.get("/autonomie/status")
     async def autonomy_status():
         """Explorer, detected obstacles and person detection at a glance."""
-        return _autonomy(explorer, detection, lidar, people)
+        return _autonomy(explorer, detection, lidar, people, objects)
 
     # --- Settings ---
     #
@@ -1164,6 +1432,11 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         answered_at: float | None = None
         while True:
             await asyncio.sleep(0.1)
+            if test_runs.block_commands:
+                # a test run records what is said, the robot must not react
+                speech.fetch_commands()
+                answered_at = None
+                continue
             if answered_at is not None and time.monotonic() >= answered_at:
                 answered_at = None
                 # If the command already came during the pause, the window is
@@ -1184,6 +1457,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         response = await _handle(
             {"type": kind, **fields}, watchdog, driver, hub, odometry, homing, localizer, guard,
             explorer, interaction, voice, speech, maneuver=maneuver, map_control=map_control,
+            healthbot=healthbot, test_runs=test_runs,
             camera_tilt=camera_tilt,
         )
         if response is None:
@@ -1206,6 +1480,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         homing.cancel("Interaktion gestartet")
         explorer.cancel("Interaktion gestartet")
         maneuver.cancel("Interaktion gestartet")
+        healthbot.cancel("Interaktion gestartet")
         if interaction.start(mode):
             await hub.broadcast(alert_message("info", f"Interaktion an -- {text}"))
 
@@ -1218,6 +1493,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                 homing.cancel("Not-Stopp")
                 explorer.cancel("Not-Stopp")
                 maneuver.cancel("Not-Stopp")
+                await healthbot.end_alarm("Not-Stopp")
                 interaction.switch_to(vh.READY, "angehalten (per Sprache)")
                 watchdog.stop()
                 voice.say("Okay, ich halte an.", priority=True)
@@ -1249,6 +1525,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             homing.cancel("vom Nutzer beendet")
             explorer.cancel("vom Nutzer beendet")
             maneuver.cancel("vom Nutzer beendet")
+            healthbot.cancel("vom Nutzer beendet")
             await _issue_command("interaction_stop")
             voice.say("Gute Nacht.")
         elif command == sp.GO_HOME:
@@ -1352,12 +1629,6 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             return "Musik läuft nicht."
         return "Unbekannter Befehl. /help zeigt alle Befehle."
 
-    telegram_bot = telegram.TelegramBot(
-        on_command=_telegram_command,
-        on_status=_telegram_status,
-        on_photo=_telegram_photo,
-    )
-
     # Serve the web app directly so one address is enough.
     if WEBAPP_DIR.is_dir():
         app.mount("/static", _NoStaleCache(directory=WEBAPP_DIR), name="static")
@@ -1375,6 +1646,18 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         @app.get("/logs")
         async def diagnostics_page() -> HTMLResponse:
             return _page("diagnose.html")
+
+        @app.get("/healthbot")
+        async def healthbot_page() -> HTMLResponse:
+            return _page("healthbot.html")
+
+        @app.get("/tests")
+        async def tests_page() -> HTMLResponse:
+            return _page("tests.html")
+
+        @app.get("/zustand")
+        async def condition_page() -> HTMLResponse:
+            return _page("zustand.html")
     else:
         log.warning("webapp/ not found at %s -- only /ws available", WEBAPP_DIR)
 
@@ -1396,6 +1679,13 @@ def _say_meters(meter: float) -> str:
     return f"{meter:g} Meter".replace(".", ",")
 
 
+# commands that end a test run with spinning wheels (mikro_fahrt)
+_ENDS_DRIVING_TEST = frozenset({
+    "drive", "stop", "move", "turn", "explore", "interaction_start", "follow", "home", "goto",
+    "map_load", "health_check", "health_stop", "health_wache",
+})
+
+
 async def _handle(
     msg: dict[str, Any],
     watchdog: SafetyWatchdog,
@@ -1413,6 +1703,8 @@ async def _handle(
     maneuver: Maneuver | None = None,
     sender: object | None = None,
     map_control: MapControl | None = None,
+    healthbot: Healthbot | None = None,
+    test_runs: TestRuns | None = None,
     camera_tilt: CameraTilt | None = None,
 ) -> dict[str, Any] | None:
     """Process an incoming message.
@@ -1421,6 +1713,18 @@ async def _handle(
     ``sender`` is the connection it came from (for drive priority).
     """
     kind = msg.get("type")
+
+    # a test spinning the wheels on the stand gives way to every drive input
+    # and every stop; the app's idle zeros must not brake it
+    if test_runs is not None and test_runs.drives and kind in _ENDS_DRIVING_TEST:
+        if kind == "drive":
+            try:
+                idle = DriveCommand.from_message(msg).is_stop()
+            except ProtocolError:
+                idle = False  # the drive branch reports the error
+            if idle:
+                return None
+        test_runs.stop(f"Befehl {kind}")
 
     if kind == "drive":
         try:
@@ -1469,9 +1773,17 @@ async def _handle(
             if cmd.is_stop():
                 return None
             maneuver.cancel("von Hand übersteuert")
-        # between two turns of a panorama no maneuver runs: end it as well
+        # between two turns of a panorama no maneuver runs: end it as well,
+        # the same for the 3d scan while it stands and looks
         if map_control is not None and not cmd.is_stop():
             map_control.cancel_panorama("von Hand übersteuert")
+            map_control.cancel_scan("von Hand übersteuert")
+
+        # healthbot too, but a stop must not end a running alarm by accident
+        if healthbot is not None and healthbot.active:
+            if cmd.is_stop():
+                return None
+            healthbot.cancel("von Hand übersteuert")
 
         allowed, obstacle = guard.check(cmd)
         if obstacle is not None and guard.report():
@@ -1499,6 +1811,8 @@ async def _handle(
             interaction.cancel("Not-Stopp")
         if maneuver is not None:
             maneuver.cancel("Not-Stopp")
+        if healthbot is not None:
+            await healthbot.end_alarm("Not-Stopp")
         # no spoken "Halt": the app also sends stop when it is left, and
         # hearing that every time is annoying
         watchdog.stop()
@@ -1513,10 +1827,14 @@ async def _handle(
             category, value = str(msg.get("richtung", mv.FORWARD)), msg.get("meter")
         # Only one program steers: homing, explorer and interaction give way.
         homing.cancel("Fahrbefehl gestartet")
+        if map_control is not None:
+            map_control.cancel_scan("Fahrbefehl gestartet")
         if explorer is not None:
             explorer.cancel("Fahrbefehl gestartet")
         if interaction is not None:
             interaction.cancel("Fahrbefehl gestartet")
+        if healthbot is not None:
+            healthbot.cancel("Fahrbefehl gestartet")
         error = maneuver.start(category, value)
         if error is not None:
             return alert_message("warning", error)
@@ -1533,6 +1851,8 @@ async def _handle(
             interaction.cancel("autonomes Fahren gestartet")
         if maneuver is not None:
             maneuver.cancel("autonomes Fahren gestartet")
+        if healthbot is not None:
+            healthbot.cancel("autonomes Fahren gestartet")
         if explorer.start():
             await hub.broadcast(alert_message("info", "Autonomes Fahren gestartet"))
         return None
@@ -1556,6 +1876,8 @@ async def _handle(
                 explorer.cancel("Interaktion gestartet")
             if maneuver is not None:
                 maneuver.cancel("Interaktion gestartet")
+            if healthbot is not None:
+                healthbot.cancel("Interaktion gestartet")
         if kind == "follow":
             was_active = interaction.active
             target_id = msg.get("ziel_id")
@@ -1611,6 +1933,8 @@ async def _handle(
             interaction.cancel("Heimfahrt gestartet")
         if maneuver is not None:
             maneuver.cancel("Heimfahrt gestartet")
+        if healthbot is not None:
+            healthbot.cancel("Heimfahrt gestartet")
         if homing.start():
             text = (
                 "Heimfahrt nach Karte gestartet (zum Ausgangspunkt der Karte)"
@@ -1688,6 +2012,8 @@ async def _handle(
             interaction.cancel("Startpunkt wurde verschoben")
         if maneuver is not None:
             maneuver.cancel("Startpunkt wurde verschoben")
+        if healthbot is not None:
+            healthbot.cancel("Startpunkt wurde verschoben")
         # Only present in the simulation: there the imaginary reality also
         # has to go back to the start, otherwise the robot would be outside
         # the simulated room.
@@ -1741,6 +2067,8 @@ async def _handle(
         if not isinstance(text, str) or not text.strip():
             return error_message("speech braucht ein Feld text")
         if speech.hear(text) is None:
+            if healthbot is not None and healthbot.active:
+                return None  # healthbot waits for answer words, they are no commands
             return alert_message(
                 "info", f"Kein Befehl erkannt in {text!r} (Weckwort: {config.SPEECH_WAKE_WORD})"
             )
@@ -1757,6 +2085,44 @@ async def _handle(
         # From the ESP: pass on to all clients so the app displays them.
         # Deliberately without evaluation -- see docs/decisions.md, E3.
         await hub.broadcast(vitals_message(msg.get("bpm"), msg.get("motion")))
+        return None
+
+    if kind == "health_check":
+        if healthbot is None:
+            return alert_message("warning", "Healthbot gibt es hier nicht")
+        x, y = msg.get("x"), msg.get("y")
+        if (x is None) != (y is None) or (x is not None and not (_is_number(x) and _is_number(y))):
+            return alert_message("warning", "Healthbot: x und y müssen beide Zahlen sein")
+        if not healthbot.active:
+            # only one program steers
+            homing.cancel("Healthbot gestartet")
+            if explorer is not None:
+                explorer.cancel("Healthbot gestartet")
+            if interaction is not None:
+                interaction.cancel("Healthbot gestartet")
+            if maneuver is not None:
+                maneuver.cancel("Healthbot gestartet")
+        reason = healthbot.start(x, y, "eingabe")
+        if reason is not None:
+            return alert_message("warning", f"Healthbot: {reason}")
+        text = ("Healthbot: prüft hier" if x is None
+                else f"Healthbot: prüft bei ({float(x):.2f}, {float(y):.2f})")
+        await hub.broadcast(alert_message("info", text))
+        return None
+
+    if kind == "health_stop":
+        if healthbot is None:
+            return alert_message("warning", "Healthbot gibt es hier nicht")
+        await healthbot.end_alarm("vom Nutzer beendet")
+        watchdog.stop()
+        return None
+
+    if kind == "health_wache":
+        if healthbot is None:
+            return alert_message("warning", "Healthbot gibt es hier nicht")
+        reason = healthbot.set_watch(bool(msg.get("an")))
+        if reason is not None:
+            return alert_message("warning", f"Healthbot-Wache: {reason}")
         return None
 
     if kind == "camera_tilt":
@@ -1836,6 +2202,7 @@ async def _hardware_loop(
     interaction: Interaction | None = None,
     maneuver: Maneuver | None = None,
     map_control: MapControl | None = None,
+    healthbot: Healthbot | None = None,
 ) -> None:
     """Keeps the connection to the driver alive.
 
@@ -1864,6 +2231,8 @@ async def _hardware_loop(
                     explorer.cancel("Verbindung zum Antrieb verloren")
                 if maneuver is not None:
                     maneuver.cancel("Verbindung zum Antrieb verloren")
+                if healthbot is not None:
+                    healthbot.cancel("Verbindung zum Antrieb verloren")
                 if interaction is not None:
                     # Do not end it, only stop: gesture control stays on and
                     # is ready again right after reconnecting. It used to be
@@ -1972,7 +2341,9 @@ async def _status_loop(
     speech: SpeechRecognition | None = None,
     maneuver: Maneuver | None = None,
     map_control: MapControl | None = None,
+    healthbot: Healthbot | None = None,
     camera_tilt: CameraTilt | None = None,
+    objects: ObjectDetection | None = None,
 ) -> None:
     """Regularly sends the state to all clients."""
     last_active = False
@@ -2027,7 +2398,7 @@ async def _status_loop(
 
             if hub.count:
                 autonomy = (
-                    _autonomy(explorer, detection, lidar, people)
+                    _autonomy(explorer, detection, lidar, people, objects)
                     if explorer is not None and detection is not None
                     else None
                 )
@@ -2045,6 +2416,7 @@ async def _status_loop(
                         voice=voice.state() if voice is not None else None,
                         speech=speech.state() if speech is not None else None,
                         occ_map=map_control.state_brief() if map_control is not None else None,
+                        healthbot=_healthbot_brief(healthbot) if healthbot is not None else None,
                         camera_tilt=camera_tilt.state()
                         if camera_tilt is not None and camera_tilt.available else None,
                     )
@@ -2055,11 +2427,37 @@ async def _status_loop(
             _loop_error("Statusmeldungen")
 
 
+def _healthbot_brief(healthbot: Healthbot) -> dict[str, Any]:
+    """Short form for state.healthbot, everything else is in /healthbot/status."""
+    st = healthbot.status()
+    return {k: st.get(k) for k in ("aktiv", "zustand", "schritt", "alarm", "wache")}
+
+
+def _is_number(value: Any) -> bool:
+    # bool is an int in python, but true is no coordinate
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+async def _json_body(request: Request, allow_empty: bool = False) -> dict[str, Any] | JSONResponse:
+    """Request body as a dict, or the matching 400 response."""
+    raw = await request.body()
+    if allow_empty and not raw.strip():
+        return {}
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse({"fehler": "kein gültiges JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"fehler": "JSON-Objekt erwartet"}, status_code=400)
+    return body
+
+
 def _autonomy(
     explorer: Explorer,
     detection: ObstacleDetection,
     lidar: LidarService | None,
     people: PersonDetection | None,
+    objects: ObjectDetection | None = None,
 ) -> dict[str, Any]:
     """State for state.autonomie and /autonomie/status.
 
@@ -2078,4 +2476,6 @@ def _autonomy(
         "hindernisse": [h.as_dict() for h in obstacles[:12]],
         "personen": people.boxes() if people is not None else [],
         "personenerkennung": people.status() if people is not None else None,
+        # camera objects (new 23.11.): which image, how many, whether it runs
+        "objekterkennung": objects.status() if objects is not None else None,
     }
