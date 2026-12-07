@@ -1024,6 +1024,7 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Changes:** `telegram.py` now owns polling, fixed-chat authorization, photo upload and notification gating; `api/server.py` dispatches Telegram commands through existing `_issue_command`, interaction, MUKKE and camera services; `config.py` contains polling timing. Telegram pause/resume intentionally affects notifications only, not motors or the active robot job.
 - **Tests:** Existing and new mocked Telegram tests cover sending, Markdown, credentials, HTTP endpoint validation, authorized updates, pause/resume, notification gating, photo upload and command dispatch.
 - **Open:** Live Telegram command polling and `/photo` still need verification on the real Pi with valid bot credentials and an active camera.
+- **07.12.2026:** Fixed startup so Telegram command polling starts independently of mock/real camera mode. The receiver now logs once when `allowed_user_ids` is empty and recovers after the allowlist becomes available; the focused Telegram suite passes 13/13.
 
 ---
 

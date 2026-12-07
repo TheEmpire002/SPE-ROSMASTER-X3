@@ -199,9 +199,13 @@ class CommandService:
         last_error = None
         while not self._stop.is_set():
             try:
-                if _allowed_users():
+                allowed = _allowed_users()
+                if allowed:
                     self._poll()
-                last_error = None
+                    last_error = None
+                elif last_error != "no users":
+                    log.warning("Telegram commands disabled: allowed_user_ids is empty")
+                    last_error = "no users"
             except TelegramError as exc:
                 if str(exc) != last_error:
                     log.warning("Telegram commands unavailable: %s", exc)

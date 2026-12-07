@@ -400,14 +400,13 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             log.exception("Main map could not be loaded -- always-on mapping stays off")
         diagnostics.start()
         asyncio.get_running_loop().set_exception_handler(diagnostics.loop_error)
-        if not use_mock_camera:
-            telegram_commands.set_handlers(
-                asyncio.get_running_loop(),
-                _telegram_command,
-                _telegram_status,
-                _telegram_photo,
-            )
-            telegram_commands.start()
+        telegram_commands.set_handlers(
+            asyncio.get_running_loop(),
+            _telegram_command,
+            _telegram_status,
+            _telegram_photo,
+        )
+        telegram_commands.start()
 
         status_task = asyncio.create_task(
             _status_loop(
