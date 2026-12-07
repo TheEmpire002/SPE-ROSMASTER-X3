@@ -185,7 +185,7 @@ class CommandService:
         if self._thread is not None:
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="telegram-commands", daemon=True)
+        self._thread = threading.Thread(target=self._poll_forever, name="telegram-commands", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -195,7 +195,7 @@ class CommandService:
             if not self._thread.is_alive():
                 self._thread = None
 
-    def _loop(self) -> None:
+    def _poll_forever(self) -> None:
         last_error = None
         while not self._stop.is_set():
             try:
