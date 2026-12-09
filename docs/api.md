@@ -602,16 +602,15 @@ page (group „Ton & Lautstärke“, `POST /einstellungen`). The loudspeaker's
 mixer is fixed at 100 %; volume is reduced in software. The music volume
 (`/mukke/volume`) is a fraction of it.
 
-- With a key for the cloud voice (since 09.12.) sentences come from a
-  neural Azure voice (`VOICE_CLOUD_VOICE`). Each sentence is cached on the
-  robot after the first time and then plays instantly, also offline. If the
-  cloud gives no audio within `VOICE_CLOUD_TIMEOUT_S` (1.5 s), Piper speaks
-  that sentence; after a failure the cloud pauses for `VOICE_CLOUD_RETRY_S`
-  (60 s). Nothing changes for clients: same commands, same `state.stimme`.
-- Otherwise speech is synthesized with Piper (offline, German voice). If Piper is
-  missing, espeak-ng speaks; if that is missing too, the text only goes to
-  the log (`verfuegbar: false`). In the simulation (`--mock`) it is only
-  logged, but `spricht` behaves as for real.
+- The voice is a neural Azure voice (`VOICE_CLOUD_VOICE`, since 09.12.;
+  Piper was removed). Each sentence is cached on the robot after the first
+  time and then plays instantly, also offline. A new sentence needs the key
+  and internet; if the cloud gives no audio within `VOICE_CLOUD_TIMEOUT_S`
+  (3 s), espeak-ng speaks it as an emergency voice. After a failure the
+  cloud pauses for `VOICE_CLOUD_RETRY_S` (60 s).
+- Without aplay the text only goes to the log (`verfuegbar: false`). In the
+  simulation (`--mock`) it is only logged, but `spricht` behaves as for
+  real.
 - Sentences go into a small queue (`VOICE_MAX_QUEUE`, 3). When it is full,
   the oldest sentence is dropped. The same sentence within
   `VOICE_REPEAT_S` (4 s) is swallowed.
@@ -1351,7 +1350,7 @@ Requirements on the Pi: `mpv` and `yt-dlp`, see `docs/hardware.md`.
 
 | Endpoint             | Returns                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /stimme/status` | `aktiviert` (enabled), `verfuegbar` (available), `simuliert` (simulated), `ausgabe` (output: `piper`, `espeak`, `text`, `simuliert`), `geraet` (ALSA name), `spricht` (speaking), `warteschlange` (queued sentences), `zuletzt` (last sentence), `gesagt` (sentences spoken), `verworfen` (sentences dropped), `fehler` (error, e.g. a message from aplay if the loudspeaker is missing), `cloud` (null without cloud voice, e.g. in the mock; otherwise `zustand` (state: `bereit`, `kein Schlüssel`, `Pause (…)`, `aus`), `stimme` (voice), `region`, `cache_saetze` (cached sentences), `cache_mb`, `laedt` (downloads running), `erste_audio_s` (seconds to the first audio of the last download), `fehler`, and counters `aus_cache` (played from the cache), `aus_cloud` (streamed), `piper_ersatz` (Piper stood in), `geladen` (downloaded), `fehlgeschlagen` (failed)) |
+| `GET /stimme/status` | `aktiviert` (enabled), `verfuegbar` (available), `simuliert` (simulated), `ausgabe` (output: `cloud`, `text`, `simuliert`), `geraet` (ALSA name), `spricht` (speaking), `warteschlange` (queued sentences), `zuletzt` (last sentence), `gesagt` (sentences spoken), `verworfen` (sentences dropped), `fehler` (error, e.g. a message from aplay if the loudspeaker is missing), `cloud` (null without cloud voice, e.g. in the mock; otherwise `zustand` (state: `bereit`, `kein Schlüssel`, `Pause (…)`, `aus`), `stimme` (voice), `region`, `cache_saetze` (cached sentences), `cache_mb`, `laedt` (downloads running), `erste_audio_s` (seconds to the first audio of the last download), `fehler`, and counters `aus_cache` (played from the cache), `aus_cloud` (streamed), `notstimme` (espeak-ng stood in), `geladen` (downloaded), `fehlgeschlagen` (failed)) |
 
 ### Speech commands
 

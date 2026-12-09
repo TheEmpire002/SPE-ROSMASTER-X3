@@ -1,7 +1,7 @@
 """Natural cloud voice (Azure neural text-to-speech) with a cache on the robot.
 
-Piper on the Pi sounds robotic and swallows short words ("Ja?" came out as
-a hiss). A neural cloud voice sounds like a real person, but the robot is
+Piper, the earlier offline voice, sounded robotic and swallowed short words
+("Ja?" came out as a hiss). A neural cloud voice sounds like a real person, but the robot is
 not always online and a network round trip costs time. So:
 
 * Every sentence is rendered once and stored as raw audio in
@@ -10,8 +10,8 @@ not always online and a network round trip costs time. So:
   when it is its turn: while one sentence plays, the next one downloads.
 * Audio is streamed: playback starts with the first chunk, the rest
   follows while it is already speaking.
-* If no audio arrives within ``VOICE_CLOUD_TIMEOUT_S``, Piper speaks this
-  sentence instead. The download keeps running in the background and lands
+* If no audio arrives within ``VOICE_CLOUD_TIMEOUT_S``, espeak-ng speaks
+  this sentence as an emergency. The download keeps running in the background and lands
   in the cache, so the next time the sentence sounds right.
 * After a failure the cloud is skipped for ``VOICE_CLOUD_RETRY_S``: an
   offline robot must not wait on every sentence.
@@ -93,7 +93,7 @@ class Download:
 
     Runs in its own thread. Whoever plays it reads the chunks as they come
     (``chunks()``); nobody has to: a download nobody listens to (prefetch,
-    warm-up, or the sentence Piper took over) still ends in the cache.
+    warm-up, or the sentence the emergency voice took over) still ends in the cache.
     Only complete audio is cached.
     """
 
@@ -174,7 +174,7 @@ class CloudVoice:
         self._stop = threading.Event()
         self._warm_thread: threading.Thread | None = None
         self.error: str | None = None
-        self.counts = {"aus_cache": 0, "aus_cloud": 0, "piper_ersatz": 0, "geladen": 0, "fehlgeschlagen": 0}
+        self.counts = {"aus_cache": 0, "aus_cloud": 0, "notstimme": 0, "geladen": 0, "fehlgeschlagen": 0}
         self.last_first_audio_s: float | None = None
 
     # --- state --------------------------------------------------------------
@@ -206,7 +206,7 @@ class CloudVoice:
         elif not self.configured:
             state = "kein Schlüssel"
         elif now < self._paused_until:
-            state = f"Pause ({self._paused_until - now:.0f} s, nur Cache und Piper)"
+            state = f"Pause ({self._paused_until - now:.0f} s, nur Cache und Notstimme)"
         else:
             state = "bereit"
         with self._lock:
@@ -284,7 +284,7 @@ class CloudVoice:
             return list(self._phrases)
 
     def remember(self, text: str) -> None:
-        """Note a spoken sentence, also when piper spoke it: rendered later or on the pc"""
+        """Note a spoken sentence, also when the emergency voice spoke it: rendered later or on the pc"""
         self.phrases()
         with self._lock:
             # most recent last
@@ -367,7 +367,7 @@ class CloudVoice:
             self.counts["fehlgeschlagen"] += 1
             self._paused_until = time.monotonic() + config.VOICE_CLOUD_RETRY_S
         if error != self.error:
-            log.warning("Cloud voice: %s -- Piper for %.0f s", error, config.VOICE_CLOUD_RETRY_S)
+            log.warning("Cloud voice: %s -- cache only for %.0f s", error, config.VOICE_CLOUD_RETRY_S)
         self.error = error
 
     # --- warm-up ------------------------------------------------------------

@@ -1942,38 +1942,21 @@ SOUND_MIXER = 100
 # Can be switched off, e.g. during a lecture, without touching the code.
 VOICE_ENABLED = True
 
-# Piper speaks offline and sounds much more natural than espeak-ng.
-# If Piper or the model is missing, the voice falls back to espeak-ng and
-# finally to plain log output -- the server starts in any case.
-# Locations for the program, the first one found wins. The release from
-# github.com/rhasspy/piper is unpacked to ~/piper/piper/.
-VOICE_PIPER = ("~/piper/piper/piper", "piper")
-# Female voice "Kerstin" (16 kHz). Thorsten (male) is also available under
-# ~/piper/de_DE-thorsten-medium.onnx; to switch, only change it here.
-VOICE_MODEL = "~/piper/de_DE-kerstin-low.onnx"
+# emergency voice for a sentence without a clip while the cloud does not
+# answer: robotic, but no warning gets lost. piper was dropped on 09.12.,
+# the cloud voice below is the only real voice
 VOICE_ESPEAK = "espeak-ng"
-
-# Let Piper compute only on these CPU cores (taskset; None = all).
-# On all four cores every sentence was a load spike, and on 03.11. all USB
-# devices dropped out exactly while speaking (over-current). With one core
-# Piper is hardly slower (measured 1.27 instead of 1.28 s for 3.5 s of
-# speech).
-VOICE_CORES = "3"
 
 # ALSA device via the card name instead of the number: the number changes
 # when USB devices re-register after a voltage dip.
 # "plughw" converts sample rate and channels as needed.
 VOICE_DEVICE = "plughw:CARD=UACDemoV10,DEV=0"
 
-# speaking rate for piper (length scale): >1 slower. 1.1 still turned a short
-# "Ja?" into a hiss on the small speaker (07.12.); slower is easier to
-# understand in a room with motor noise.
-VOICE_SPEED = 1.3
-
-# cloud voice: a neural azure voice sounds like a real person, piper does
-# not. every sentence is cached on the robot after the first time, so it
-# plays instantly and offline too; piper stays the fallback. needs a key in
-# VOICE_CLOUD_SECRETS_PATH (see docs/hardware.md), without one only piper speaks
+# the robot's voice: a neural azure voice. every sentence is cached on the
+# robot after the first time, so it plays instantly and offline too. new
+# sentences need a key in VOICE_CLOUD_SECRETS_PATH (see docs/hardware.md);
+# without one only cached clips play (scripts/render_voice.py on the pc).
+# False: never ask azure, cache only
 VOICE_CLOUD_ENABLED = True
 # {"key": "...", "region": "westeurope"}; gitignored. AZURE_SPEECH_KEY and
 # AZURE_SPEECH_REGION in the environment win over the file
@@ -1990,9 +1973,10 @@ VOICE_CLOUD_PITCH = "+0%"
 # silence after each sentence (ms); the service adds about half a second
 # otherwise, which only delays the next sentence
 VOICE_CLOUD_TAIL_MS = 150
-# no audio within this time (s): piper speaks this sentence, the download
-# still finishes into the cache. streaming usually starts after 0.3-0.8 s
-VOICE_CLOUD_TIMEOUT_S = 1.5
+# no audio within this time (s): espeak-ng speaks this sentence, the
+# download still finishes into the cache. streaming usually starts after
+# 0.3-0.8 s; espeak sounds bad, so waiting a little longer is worth it
+VOICE_CLOUD_TIMEOUT_S = 3.0
 # a stream that stops delivering for this long (s) ends the sentence
 VOICE_CLOUD_STALL_S = 3.0
 # after a failure the cloud is skipped for this long (s): offline, every
@@ -2195,7 +2179,7 @@ SPEECH_SILENT_S = 5.0
 # state "hoert", no more commands). Then reopen.
 SPEECH_HANG_S = 3.0
 # The listening thread buffers this many blocks (0.25 s each) when the
-# evaluation briefly cannot keep up (Piper computing); older ones are
+# evaluation briefly cannot keep up (cpu busy); older ones are
 # dropped.
 SPEECH_BLOCK_BUFFER = 20
 # Closing a dead stream may take this long (s). If that hangs as well, it

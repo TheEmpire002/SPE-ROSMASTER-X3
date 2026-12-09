@@ -23,7 +23,7 @@ lidar or camera.
                                        memory, intention         └► Stop      ┘
                                             │
                                             └─► denken.py  (Claude API / local / templates)
-                                                 → thoughts and answers: text in the app + voice (Piper)
+                                                 → thoughts and answers: text in the app + voice (cloud)
 ```
 
 ## Guiding principles
@@ -62,7 +62,7 @@ instead of Claude. No missing part may stop the server.
 | `sensors/pose.py` | **done.** Body pose on the Hailo-10H (`POSE_HEF`, 17 COCO keypoints). Thread like `sensors/people.py`, `POSE_HZ` (10 Hz). The Hailo device is opened at server start and kept warm (`POSE_KEEP_WARM`, see "Drive lost when gestures start"), and reopened after errors. Delivers people with box, keypoints and angle to the image center. In the mock a simulated person performs the gestures one after another. |
 | `interaction/gestures.py` | **done.** `GestureDetection` over a short keypoint history (`GESTURE_WINDOW_S`, 1.5 s). Testable without hardware. |
 | `interaction/speech.py` | **done.** `SpeechRecognition`: USB microphone (`sounddevice`) → Vosk (offline, small German model) with a fixed grammar. Own thread, reconnects after dropouts. Commands only with the wake word "Robi", stop also without it. The server fetches the commands (`fetch_commands`) and executes them in the event loop. Free text after the wake word is still open. |
-| `interaction/voice.py` | **done.** Speech output on the USB speaker (ALSA `UACDemoV10`): Piper → `aplay`, fallback espeak-ng, otherwise text only. Own thread with a small queue (`VOICE_*` in `config.py`). `speaking` tells the speech recognition when it has to stop listening. In the mock it only logs. |
+| `interaction/voice.py` | **done.** Speech output on the USB speaker (ALSA `UACDemoV10`): Azure cloud voice from the cache → `aplay`, emergency voice espeak-ng, without aplay text only. Own thread with a small queue (`VOICE_*` in `config.py`). `speaking` tells the speech recognition when it has to stop listening. In the mock it only logs. |
 | `interaction/behavior.py` | **done.** Class `Interaction` with the modes `bereit`, `folgen`, `herkommen`, `weggehen`, `sucht`; operated like `navigation/explorer.py` (`start`, `follow`, `follow_stop`, `cancel`, `active`, `last_reason`, `state`, `fetch_messages`). |
 | `interaction/geist.py` | *planned.* Inner state, memory, choice of intention, expressive movements, stream of thoughts. Rate ~2 Hz. |
 | `interaction/denken.py` | *planned.* Hybrid language core with the same interface for all stages: Claude API, later a local LLM on the Hailo, templates. |
@@ -375,8 +375,8 @@ last sentence (pausing alone does not release the device). The microphone
 also hears the music; "Robi, Musik aus" helps.
 
 - **Free text** will later go to `denken.py`, only after the wake word.
-- **Cloud voice (09.12.):** with an Azure key (`robot/voice-secrets.json`) sentences come from a neural voice (`de-DE-SeraphinaMultilingualNeural`) in `interaction/cloud_voice.py`. Every sentence is cached on the robot after it is first rendered and plays instantly and offline from then on. A sentence is fetched as soon as it is queued, so the next one downloads while the current one plays. Audio is streamed: playback starts with the first chunk. No audio within 1.5 s: Piper speaks, the download still fills the cache. After a failure the cloud pauses 60 s, so an offline robot does not wait on every sentence. A phrasebook of all rendered sentences is rendered again in the background after a change of voice. Setup: [`hardware.md`](hardware.md).
-- **Output (implemented):** via the USB speaker with **Piper** (offline, female voice `de_DE-kerstin-low`, on one CPU core only). If Piper is missing, espeak-ng speaks; if that is missing too, it stays with the log. The last sentence spoken is in `state.stimme` and in the app. Setup: [`hardware.md`](hardware.md).
+- **Cloud voice (09.12.):** with an Azure key (`robot/voice-secrets.json`) sentences come from a neural voice (`de-DE-SeraphinaMultilingualNeural`) in `interaction/cloud_voice.py`. Every sentence is cached on the robot after it is first rendered and plays instantly and offline from then on. A sentence is fetched as soon as it is queued, so the next one downloads while the current one plays. Audio is streamed: playback starts with the first chunk. No audio within 3 s: espeak-ng speaks as an emergency voice, the download still fills the cache. After a failure the cloud pauses 60 s, so an offline robot does not wait on every sentence. A phrasebook of all rendered sentences is rendered again in the background after a change of voice. Setup: [`hardware.md`](hardware.md).
+- **Output (implemented):** via the USB speaker with the cloud voice above (Piper was removed on 09.12.). Without aplay it stays with the log. The last sentence spoken is in `state.stimme` and in the app. Setup: [`hardware.md`](hardware.md).
   - It briefly says what it is doing: "Ich folge dir." (I'm following you), "Ich komme." (I'm coming), "Da bin ich." (here I am), "Wo bist du?" (where are you?), "Okay, ich halte an." (okay, I'm stopping) and on emergency stop "Halt.". The sentences are in `behavior.py` (`_GESTURE_SAY` and the calls of `_switch(..., say=…)`).
   - **Soft start:** When switched on, the pose detection first warms up for `INTERACTION_STARTUP_S` (5 s), quietly and standing still. Then comes the start sentence ("Jetzt folge ich dir.", now I'll follow you), and it only drives once that is finished (`Voice.busy`). Requests during this time (speech, app) are remembered by the interaction (`_start_mode`) and executed afterwards. Reason: on 03.11. pose, announcement and motors started in the same second, the USB power supply collapsed, and the Pi rebooted.
   - At start it says "Ich bin bereit." (I'm ready). That way you hear right away whether the speaker works.
@@ -430,7 +430,7 @@ Planned for stages 4/5 (additions only): command `chat {text}`, fields `stimmung
 | 1 | Docs (this file, project log, decisions E5/E6) | done |
 | 2 | Perception: `pose.py`, `gestures.py`, skeleton in the app, **without driving** | done (mock + tests), Hailo still to be checked on the Pi |
 | 3 | Behavior: follow/stop, come here/go away, **only on the floor** | done (mock), drive test on the floor open |
-| 4 | Speech: Vosk commands, voice (Piper), chat in the app | voice and speech commands ("Robi …") done (mock + tests), still to be checked on the Pi; chat open |
+| 4 | Speech: Vosk commands, voice (cloud), chat in the app | voice and speech commands ("Robi …") done (mock + tests), still to be checked on the Pi; chat open |
 | 5 | Mind and thinking: state, stream of thoughts, Claude/templates, expression | open |
 | 6 | Later: local LLM on the Hailo, faces, Orbbec depth | – |
 

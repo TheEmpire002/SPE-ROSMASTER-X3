@@ -225,7 +225,7 @@ the cloud becomes dispensable.
 ## E7 — Offline speech output with Piper, via aplay, in its own thread
 
 **Date:** 2026-10-28
-**Status:** implemented (`interaction/voice.py`), still to be checked on the robot
+**Status:** replaced by E18 on 09.12.: Piper was removed, aplay and the own thread stay
 
 **Context.** A USB speaker is now attached to the Pi. The robot should
 announce what it is doing, and later speak answers. The voice must be
@@ -860,7 +860,7 @@ Other options were not chosen:
   share it), see `Marlon/PROJECT_LOG.md`. The board serial belongs directly
   on a Pi USB port.
 
-## E18 — Cloud voice with a cache on the robot, Piper as fallback
+## E18 — Cloud voice with a cache on the robot, Piper removed
 
 **Context:** Piper's German voices sound robotic on the small speaker and
 swallow short words ("Ja?" came out as a hiss, 07.12.). Neural cloud voices
@@ -875,17 +875,21 @@ trip for every sentence would make it slow.
   pitch, text). Most sentences are fixed, so after a short time nearly all
   play instantly and offline.
 - Sentences are fetched when they are queued, not when it is their turn.
-- No audio within 1.5 s: Piper speaks. After a failure the cloud pauses
-  60 s.
+- No audio within 3 s: espeak-ng speaks the sentence as an emergency
+  voice. After a failure the cloud pauses 60 s.
+- Piper is gone from the code (09.12.): with all fixed sentences cached it
+  only ever spoke new sentences offline, and two voices in a row sounded
+  like two robots. espeak-ng stays only so that a warning is never lost.
 - The Claude API produces no audio; free answers from Claude would be a
   separate step on top (text from Claude, sound from this voice).
 
 **Consequences:**
 
-- *Advantages:* natural voice; offline it still speaks (cache + Piper);
-  latency for cached sentences is lower than with Piper.
+- *Advantages:* one natural voice; offline it still speaks every cached
+  sentence; latency for cached sentences is lower than with Piper; less
+  code and no cpu load spike per sentence.
 - *Disadvantages:* needs an Azure account and a key on the robot; sentences
-  go to Microsoft's service; new sentences offline still sound like Piper.
+  go to Microsoft's service; a new sentence offline sounds like espeak-ng, so new sentences should be rendered on the PC before going offline.
 
 **Re-evaluate when:** a local neural voice runs fast enough on the Pi 5, or
 the robot needs to talk freely (then streaming matters more than the cache).

@@ -361,44 +361,21 @@ when devices re-register after a USB reset; the name stays the same.
 Setup on the Pi (once):
 
 ```bash
-sudo apt install alsa-utils espeak-ng      # aplay/amixer, fallback voice
+sudo apt install alsa-utils espeak-ng      # aplay/amixer, emergency voice
 aplay -L | grep UACDemo                    # speaker present?
-
-# Piper: unpack the aarch64 release to ~/piper/piper/ (the server looks
-# there first, see VOICE_PIPER), plus the female voice Kerstin.
-mkdir -p ~/piper && cd ~/piper
-curl -fsSL https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_aarch64.tar.gz | tar xz
-B=https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/kerstin/low
-curl -fsSLO $B/de_DE-kerstin-low.onnx && curl -fsSLO $B/de_DE-kerstin-low.onnx.json
-
-# Test without the server (Kerstin uses 16 kHz, as stated in the .onnx.json):
-echo "Hallo, ich bin Robi." \
-  | taskset -c 3 ~/piper/piper/piper --model ~/piper/de_DE-kerstin-low.onnx --output-raw \
-  | aplay -D plughw:CARD=UACDemoV10,DEV=0 -r 16000 -f S16_LE -c 1 -t raw
 ```
 
-The test sentence ("Hello, I am Robi.") stays German because the voice is
-German.
+The voice itself is the cloud voice below. Piper was removed from the code
+on 09.12. (`~/piper` may stay on the Pi, nothing uses it anymore).
 
-- Set up on the Pi on 03.11.; Thorsten (male, `de_DE-thorsten-medium`) is
-  also installed there. Switch via `VOICE_MODEL`. Measured for 3.5 s of
-  speech: Kerstin 1.3 s, Thorsten medium 1.1 s, Thorsten high 5.7 s (slower
-  than real time, therefore not used).
-- **Piper computes on one core only** (`VOICE_CORES`, via `taskset`). On all
-  four cores, on 03.11. all USB devices dropped off exactly while speaking
-  (over-current, `aplay: No such device`). With one core Piper is hardly
-  slower, and a test sentence at 70 % ran without a new over-current message.
-- **Do not start with `sudo`.** Under sudo, `~` is `/root`, so Piper, the
-  Vosk model and `~/.rosmaster` are missing (the robot then spoke with
-  espeak again). `main.py` now redirects this to the actual user by itself,
-  but sudo is not needed.
-- Piper is a system program, not a pip dependency. If it (or the model) is
-  missing, the server falls back to espeak-ng and reports this in the log.
-  If that is missing too, it does not speak but otherwise runs normally.
+- **Do not start with `sudo`.** Under sudo, `~` is `/root`, so the voice
+  cache, the Vosk model and `~/.rosmaster` are missing. `main.py` redirects
+  this to the actual user by itself, but sudo is not needed.
+- Without aplay the server does not speak but otherwise runs normally.
 - The server sets the mixer via `amixer` to a fixed `SOUND_MIXER` (100 %),
   again before every sequence of sentences, because after a USB dropout the
   speaker comes back with its default value. Lower volume is done in
-  software (`VOLUME`, settings page): the server scales Piper audio down
+  software (`VOLUME`, settings page): the server scales the cloud voice down
   itself, espeak gets `-a`, mpv `--volume`. At startup it says "Ich bin
   bereit." ("I am ready."). If you hear that, the whole chain works.
 - Diagnostics: `curl localhost:8000/stimme/status`. `ausgabe` shows which
@@ -407,9 +384,10 @@ German.
 - After a USB dropout, at most the sentence currently playing is lost. The
   next one finds the speaker again under the same name.
 
-### Cloud voice (Azure, optional)
+### Cloud voice (Azure)
 
-A natural female voice instead of Piper. Without a key nothing changes.
+The robot's only voice. Without a key only sentences already in the cache
+play (render them on the PC, step 3); other sentences come from espeak-ng.
 
 1. Azure portal: create a resource "Speech" (tier F0 is free: 0.5 million
    characters per month, far more than the robot says). Copy key and
@@ -423,7 +401,7 @@ A natural female voice instead of Piper. Without a key nothing changes.
    `python scripts/render_voice.py --robot pi@10.42.0.62` (ssh asks for the
    password twice; `--list` only shows the sentences). It takes the fixed
    sentences from the code, the test instructions and the robot's
-   phrasebook. The robot notes every sentence it says, also with Piper and
+   phrasebook. The robot notes every sentence it says, also offline and
    without a key, so running the script again later picks up runtime
    sentences too. No restart needed.
 4. **Robot with internet** (Wi-Fi with internet or the PC's shared
@@ -437,7 +415,7 @@ A natural female voice instead of Piper. Without a key nothing changes.
   fetched again. `saetze.json` there is the phrasebook: after a change of
   voice, rate or pitch the server renders all of it again in the background.
 - Offline the robot speaks cached sentences in the cloud voice and new ones
-  with Piper. Do not uninstall Piper.
+  with espeak-ng (emergency voice). Keep espeak-ng installed.
 - Voice and sound: `VOICE_CLOUD_VOICE`, `VOICE_CLOUD_RATE`,
   `VOICE_CLOUD_PITCH`, `VOICE_CLOUD_STYLE` in `config.py`.
 

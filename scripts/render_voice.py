@@ -2,7 +2,7 @@
 """Renders the robot's sentences with the cloud voice, on a pc with internet.
 
 The robot itself may be offline: it plays every sentence it finds in its
-cache in the cloud voice and only falls back to Piper for new ones.
+cache in the cloud voice and only needs the cloud for new ones.
 
     python scripts/render_voice.py --list                 # only show the sentences
     python scripts/render_voice.py --robot pi@10.42.0.62  # fetch, render, copy over
@@ -11,7 +11,7 @@ cache in the cloud voice and only falls back to Piper for new ones.
 Needs the Azure key in robot/voice-secrets.json (see docs/hardware.md).
 Sentences come from the code (fixed strings passed to say(), every complete
 sentence in config.py, gesture and start tables), from the test catalog, and from the
-robot's phrasebook (every sentence it has said, also with Piper). With
+robot's phrasebook (every sentence it has said). With
 --robot the phrasebook is fetched first and the cache copied over
 afterwards; ssh asks for the password twice. No restart needed: the server
 looks into the cache for every sentence.

@@ -1403,7 +1403,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
 
     @app.get("/stimme/status")
     async def voice_status():
-        """Which speech output runs (Piper, espeak-ng, text only), last sentence, errors."""
+        """Which speech output runs (cloud voice or text only), last sentence, errors."""
         return voice.status()
 
     # --- Speech commands ---

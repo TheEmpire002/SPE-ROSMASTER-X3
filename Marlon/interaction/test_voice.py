@@ -7,7 +7,7 @@ Tested:
 * queue: repetitions are swallowed, the length is limited,
   ``priority`` and ``mute`` clear it;
 * ``speaking`` is true during a sentence and false again afterwards;
-* if Piper and espeak-ng are missing, only text remains -- without a crash;
+* without aplay only text remains -- without a crash;
 * the behavior says the matching sentences on gestures and mode changes.
 
 On the robot itself the easiest way to hear the speaker is:
@@ -94,17 +94,16 @@ config.ANNOUNCE_PAUSE_S = old_pause
 s.stop()
 
 # --- Without speech programs: text only ---------------------------------------------
-old = (config.VOICE_PIPER, config.VOICE_ESPEAK)
-config.VOICE_PIPER = ("gibt-es-nicht-xyz",)
-config.VOICE_ESPEAK = "gibt-es-nicht-xyz"
+old_which = st.shutil.which
+st.shutil.which = lambda name: None
 s = st.Voice(mock=False)
 s.start()
 s.say("Niemand hört mich.")
 time.sleep(0.2)
-check("without synthesis text only", s.status()["ausgabe"] == st.TEXT and not s.available, s.status())
+check("without aplay text only", s.status()["ausgabe"] == st.TEXT and not s.available, s.status())
 check("Thread keeps running", s._thread is not None and s._thread.is_alive())
 s.stop()
-config.VOICE_PIPER, config.VOICE_ESPEAK = old
+st.shutil.which = old_which
 
 
 # --- Behavior speaks -------------------------------------------------------------------

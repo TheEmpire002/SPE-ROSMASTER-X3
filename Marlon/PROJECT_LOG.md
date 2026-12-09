@@ -1605,3 +1605,10 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Why:** The robot has no internet, but Seraphina should replace Piper for the sentences that are known in advance. With the phrasebook, sentences only known at runtime (distances, angles) are picked up by the next run.
 - **Result:** 75 sentences, 2435 characters (under 1 % of the free monthly quota). Tested against a fake server: the first run renders 75 sentences, a second one sends no request. New check in `test_cloud_voice.py`: without a key the sentence still goes into the phrasebook.
 - **Open:** Azure key; first real run and listening on the robot.
+
+### 09.12.2026 – Piper removed, the cloud voice is the only voice (Marlon, with Claude)
+
+- **What:** Piper is gone from the code (`interaction/voice.py`, `config.py`: `VOICE_PIPER`, `VOICE_MODEL`, `VOICE_CORES`, `VOICE_SPEED` deleted, Piper volume scaling and sample rate lookup removed). The voice now always plays the Azure voice, from the cache or streamed. Only a sentence without a clip while the cloud does not answer is spoken by espeak-ng as an emergency voice, so a warning is never lost. `ausgabe` in `/stimme/status` is now `cloud`/`text`/`simuliert`, the counter `piper_ersatz` is now `notstimme`. The cloud timeout went from 1.5 s to 3 s because the emergency voice sounds much worse than Piper did. `~/piper` stays on the robot, nothing uses it anymore.
+- **Why:** With all 91 known sentences cached, Piper only spoke the odd new sentence, and the mix of two voices sounded like two different robots. One voice, less code, no CPU spike per sentence.
+- **Result:** `test_voice.py` and `test_cloud_voice.py` pass (the text-only check now simulates missing aplay). Docs updated (api, hardware, interaction, decisions E7/E18).
+- **Open:** Switch the robot to `feat/cloud-voice` and listen.

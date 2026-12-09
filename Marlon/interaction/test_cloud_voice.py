@@ -4,13 +4,13 @@
 
 Tested with a fake Azure server:
 
-* without a key only Piper speaks, but the sentence goes into the phrasebook;
+* without a key only cached clips play, but the sentence goes into the phrasebook;
 * the request: voice, escaped text, no leading silence;
 * the cache key changes with voice, rate, style and text;
 * a fetched sentence is played while it arrives and then cached;
 * from the cache it plays without network, offline the next one goes to
-  Piper and the cloud pauses instead of waiting on every sentence;
-* too slow: Piper speaks, the download still lands in the cache;
+  the emergency voice and the cloud pauses instead of waiting on every sentence;
+* too slow: the emergency voice speaks, the download still lands in the cache;
 * half a download is never cached;
 * mute while waiting for the cloud cancels the sentence;
 * say() fetches in advance, the warm-up renders fixed sentences and the
@@ -99,7 +99,7 @@ class Player(st.Voice):
 
     def __init__(self, cloud):
         super().__init__(mock=False)
-        self._output = st.PIPER
+        self._output = st.CLOUD
         self._cloud = cloud
         self.played = []
 
@@ -125,7 +125,7 @@ def new_cloud(server, folder):
 # --- Without a key ---------------------------------------------------------------------
 c = new_cloud(Server(), "ohne")
 check("without a key not configured", not c.configured and c.status()["zustand"] == "kein Schlüssel", c.status())
-check("without a key Piper speaks", Player(c)._speak_cloud("Hallo") is False)
+check("without a key no cloud", Player(c)._speak_cloud("Hallo") is False)
 check("without a key the sentence is noted for render_voice.py", c.phrases() == ["Hallo"], c.phrases())
 (c.cache_dir / (cv.cache_key("Vorab gerendert.") + ".pcm")).write_bytes(b"\x05\x00" * 10)
 p = Player(c)
@@ -171,18 +171,18 @@ server.mode = "offline"
 p.played.clear()
 check("offline: from the cache", p._speak_cloud("Hallo, ich bin Robi.") and p.played[0][0] == expected)
 check("offline: cache did not ask the server", len(server.requests) == 1, len(server.requests))
-check("offline: new sentence goes to Piper", p._speak_cloud("Etwas Neues.") is False)
+check("offline: new sentence goes to the emergency voice", p._speak_cloud("Etwas Neues.") is False)
 check("offline: cloud pauses", not c.usable and "Pause" in c.status()["zustand"], c.status())
 asked = len(server.requests)
 start = time.monotonic()
-check("paused: Piper without asking", p._speak_cloud("Noch etwas.") is False and len(server.requests) == asked)
+check("paused: emergency voice without asking", p._speak_cloud("Noch etwas.") is False and len(server.requests) == asked)
 check("paused: no waiting", time.monotonic() - start < 0.1, time.monotonic() - start)
 s = c.status()
-check("status counts", s["aus_cloud"] == 1 and s["aus_cache"] == 1 and s["piper_ersatz"] == 2, s)
+check("status counts", s["aus_cloud"] == 1 and s["aus_cache"] == 1 and s["notstimme"] == 2, s)
 
 server.mode = "key"
 c = new_cloud(server, "schluessel")
-check("wrong key: Piper", Player(c)._speak_cloud("Hallo") is False)
+check("wrong key: emergency voice", Player(c)._speak_cloud("Hallo") is False)
 check("wrong key: reported", "401" in (c.status()["fehler"] or ""), c.status())
 
 # --- Too slow, half a download, mute -----------------------------------------------------------------
@@ -191,7 +191,7 @@ server.delay = 0.6
 config.VOICE_CLOUD_TIMEOUT_S = 0.2
 c = new_cloud(server, "langsam")
 p = Player(c)
-check("too slow: Piper speaks", p._speak_cloud("Langsamer Satz.") is False and not p.played)
+check("too slow: emergency voice speaks", p._speak_cloud("Langsamer Satz.") is False and not p.played)
 check("too slow: still cached afterwards", wait_for(lambda: c.cached("Langsamer Satz.") is not None))
 check("too slow: no pause", c.usable)
 config.VOICE_CLOUD_TIMEOUT_S = 1.0

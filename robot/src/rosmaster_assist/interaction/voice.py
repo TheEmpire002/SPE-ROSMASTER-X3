@@ -5,13 +5,13 @@ reads out texts from the app. Speaking happens in a separate thread with a
 small queue: a sentence takes a second or two, and neither the event loop
 nor the drive loop may wait that long.
 
-Output, depending on what is installed on the Pi (see docs/hardware.md):
+Output (see docs/hardware.md):
 
-``piper``      Piper (offline German voice) -> aplay; with a key for the
-               cloud voice (see cloud_voice.py) sentences come from the
-               cloud or its cache first and Piper is the fallback
-``espeak``     espeak-ng -> aplay, sounds tinny but is available almost everywhere
-``text``       log only -- the server still runs
+``cloud``      the azure voice (see cloud_voice.py) -> aplay: from the cache
+               on the robot, otherwise streamed. only a sentence without a
+               clip while the cloud does not answer is spoken by espeak-ng,
+               as an emergency (robotic, but no warning gets lost)
+``text``       no aplay: log only -- the server still runs
 ``simuliert``  ``--mock``: log only, speaking duration is imitated
 
 The speaker is addressed by its ALSA card name, not by its number. If it
@@ -28,9 +28,7 @@ from __future__ import annotations
 
 import collections
 import itertools
-import json
 import logging
-import os
 import queue
 import re
 import shutil
@@ -43,36 +41,9 @@ from . import cloud_voice
 
 log = logging.getLogger(__name__)
 
-PIPER = "piper"
-ESPEAK = "espeak"
+CLOUD = "cloud"
 TEXT = "text"
 SIMULATED = "simuliert"
-
-
-def _attenuate(source, target, factor: float) -> None:
-    """Pass raw audio from Piper (16 bit, mono) to aplay, attenuated by ``factor``."""
-    import numpy as np
-
-    rest = b""
-    try:
-        while True:
-            data = source.read1(4096)
-            if not data:
-                break
-            data = rest + data
-            # A sample has two bytes; a half one waits for the next block.
-            straight = len(data) - len(data) % 2
-            data, rest = data[:straight], data[straight:]
-            values = np.frombuffer(data, dtype="<i2").astype(np.float32) * factor
-            target.write(values.astype("<i2").tobytes())
-    except (OSError, ValueError):
-        pass  # aplay gone or sentence cancelled -- then it is over anyway
-    finally:
-        for file in (source, target):
-            try:
-                file.close()
-            except OSError:
-                pass
 
 
 class Announcement:
@@ -119,8 +90,7 @@ class Voice:
         self._current: Announcement | None = None  # the one currently playing
 
         self._output = TEXT
-        self._piper: str | None = None  # found path, see _find_output()
-        self._sample_rate = 22050
+        self._espeak: str | None = None  # emergency voice, see _find_output()
         self._speaking_until = 0.0  # monotonic; > now means "speaking"
         self._speaking = False
         self._last: str | None = None
@@ -161,15 +131,14 @@ class Voice:
             return
         self._output = self._find_output()
         log.info("Voice: output %s on %s", self._output, config.VOICE_DEVICE)
-        if self._output in (PIPER, ESPEAK):
+        if self._output == CLOUD:
             self._set_volume()
-            if config.VOICE_CLOUD_ENABLED:
-                self._cloud = cloud_voice.CloudVoice()
-                if self._cloud.configured:
-                    log.info("Voice: cloud voice %s, Piper as fallback", config.VOICE_CLOUD_VOICE)
-                    self._cloud.start()
-                else:
-                    log.info("Voice: no key for the cloud voice -- Piper only")
+            self._cloud = cloud_voice.CloudVoice()
+            if self._cloud.configured:
+                log.info("Voice: cloud voice %s", config.VOICE_CLOUD_VOICE)
+                self._cloud.start()
+            else:
+                log.info("Voice: no key for the cloud voice -- cached sentences only")
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="stimme", daemon=True)
         self._thread.start()
@@ -306,7 +275,7 @@ class Voice:
                     self._call(self._before_speaking)
                     # After a USB dropout the speaker re-registers with its
                     # default mixer -- so set it every time.
-                    if self._output in (PIPER, ESPEAK):
+                    if self._output == CLOUD:
                         self._set_volume(report=False)
                 self._speaking = audible
                 try:
@@ -414,49 +383,29 @@ class Voice:
             return
         if self._speak_cloud(text):
             return
+        if self._espeak is None:
+            log.warning("Voice: no clip, no cloud, no espeak-ng -- sentence lost: %s", text)
+            return
+        self._speak_espeak(text)
 
-        # The single volume control (config.VOLUME); the mixer is fixed.
+    def _speak_espeak(self, text: str) -> None:
+        """Emergency voice: a sentence without a clip while the cloud does not answer."""
         factor = max(0.0, min(100.0, float(config.VOLUME))) / 100.0
-        aplay = ["aplay", "-q", "-D", config.VOICE_DEVICE]
-        if self._output == PIPER:
-            producer = [
-                self._piper,
-                "--model", os.path.expanduser(config.VOICE_MODEL),
-                "--length_scale", str(config.VOICE_SPEED),
-                "--output-raw",
-            ]
-            if config.VOICE_CORES and shutil.which("taskset"):
-                producer = ["taskset", "-c", str(config.VOICE_CORES), *producer]
-            aplay += ["-r", str(self._sample_rate), "-f", "S16_LE", "-c", "1", "-t", "raw"]
-        else:
-            # espeak controls it itself (amplitude, 100 = normal). Its output
-            # is WAV with a header, which could not simply be scaled.
-            producer = [config.VOICE_ESPEAK, "-v", "de", "-s", "150",
-                        "-a", str(round(100 * factor)), "--stdout"]
-        # Piper delivers raw 16-bit samples: we attenuate them ourselves.
-        regulate = self._output == PIPER and factor < 0.999
-
+        # espeak scales itself (amplitude, 100 = normal); its wav header rules out scaling here
+        producer = [self._espeak, "-v", "de", "-s", "150", "-a", str(round(100 * factor)), "--stdout"]
         source = subprocess.Popen(
             producer, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
         target = subprocess.Popen(
-            aplay, stdin=subprocess.PIPE if regulate else source.stdout,
+            ["aplay", "-q", "-D", config.VOICE_DEVICE], stdin=source.stdout,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
-        if regulate:
-            threading.Thread(
-                target=_attenuate, args=(source.stdout, target.stdin, factor), name="stimme-leiser", daemon=True
-            ).start()
-        else:
-            source.stdout.close()  # now belongs to aplay -- otherwise aplay never ends
+        source.stdout.close()  # now belongs to aplay, otherwise aplay never ends
         with self._lock:
             self._processes = [source, target]
         try:
             source.stdin.write((text + "\n").encode("utf-8"))
             source.stdin.close()
-            # wait instead of communicate: communicate would close aplay's
-            # input, which _attenuate() is still writing to. aplay only
-            # reports a few lines.
             target.wait(timeout=config.VOICE_TIMEOUT_S)
             error = target.stderr.read()
             source.wait(timeout=2.0)
@@ -468,9 +417,8 @@ class Voice:
             self._stop_processes()
 
         if target.returncode == 0 and (source.returncode or 0) > 0:
-            # aplay ran but got nothing: Piper/espeak crashed
-            # (e.g. broken model).
-            message = f"{producer[0]} Code {source.returncode}"
+            # aplay ran but got nothing: espeak crashed
+            message = f"espeak-ng Code {source.returncode}"
             if message != self._error:
                 log.warning("Voice: speech synthesis failed: %s", message)
             self._error = message
@@ -478,7 +426,7 @@ class Voice:
             self._outcome(target.returncode, error)
 
     def _speak_cloud(self, text: str) -> bool:
-        """Speak with the cloud voice, from the cache if possible. False: Piper has to."""
+        """Speak with the cloud voice, from the cache if possible. False: the emergency voice has to."""
         cloud = self._cloud
         if cloud is None:
             return False
@@ -493,16 +441,16 @@ class Voice:
         else:
             d = cloud.download(text)
             if d is None:  # paused after a failure: no waiting at all
-                cloud.count("piper_ersatz")
+                cloud.count("notstimme")
                 cloud.remember(text)  # warm-up renders it once the cloud is back
                 return False
             stream = d.chunks(config.VOICE_CLOUD_TIMEOUT_S, config.VOICE_CLOUD_STALL_S)
             try:
                 first = next(stream)
             except cloud_voice.CloudError as exc:
-                # too slow or offline: piper now, the download still fills the cache
-                log.info("Voice: cloud %s -- Piper speaks", exc)
-                cloud.count("piper_ersatz")
+                # too slow or offline: emergency voice now, the download still fills the cache
+                log.info("Voice: cloud %s -- espeak-ng speaks", exc)
+                cloud.count("notstimme")
                 return False
             chunks, source = itertools.chain([first], stream), "aus_cloud"
         if self._cancelled != cancelled:
@@ -599,31 +547,10 @@ class Voice:
             self._error = "aplay fehlt (Paket alsa-utils)"
             log.warning("Voice: %s -- text only", self._error)
             return TEXT
-        model = os.path.expanduser(config.VOICE_MODEL)
-        # The Piper release ships its libraries in its own folder; so search
-        # there, not only in PATH.
-        self._piper = next(
-            (p for p in (shutil.which(os.path.expanduser(n)) for n in config.VOICE_PIPER) if p),
-            None,
-        )
-        if self._piper and os.path.isfile(model):
-            self._sample_rate = self._read_sample_rate(model)
-            return PIPER
-        if shutil.which(config.VOICE_ESPEAK):
-            log.warning("Voice: Piper or model %s missing -- falling back to espeak-ng", model)
-            return ESPEAK
-        self._error = "weder Piper noch espeak-ng installiert"
-        log.warning("Voice: %s -- text only", self._error)
-        return TEXT
-
-    @staticmethod
-    def _read_sample_rate(model: str) -> int:
-        """Piper stores the sample rate in ``<model>.json``; aplay needs to know it."""
-        try:
-            with open(model + ".json", encoding="utf-8") as f:
-                return int(json.load(f)["audio"]["sample_rate"])
-        except (OSError, ValueError, KeyError, TypeError):
-            return 22050
+        self._espeak = shutil.which(config.VOICE_ESPEAK)
+        if self._espeak is None:
+            log.warning("Voice: espeak-ng missing -- offline, sentences without a clip are lost")
+        return CLOUD
 
     @staticmethod
     def _set_volume(report: bool = True) -> None:
