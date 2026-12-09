@@ -98,6 +98,10 @@ def wall_ahead(x):
 li = Lidar()
 guard = DriveGuard(li)
 STOP = DriveCommand(0.0, 0.0, 0.0)
+# each check below is its own scene built a few ms after the last one; the
+# scan memory would carry one scene into the next. it is tested further down
+MEMORY_S = config.GUARD_MEMORY_S
+config.GUARD_MEMORY_S = 0.0
 
 li.s = None
 p = guard.check(DriveCommand(0.2, 0.0, 0.5))
@@ -132,9 +136,8 @@ check("board in the front margin: backing away allowed", c == DriveCommand(-0.1,
 c = guard.check(DriveCommand(0.0, 0.15, 0.0)).command
 check("board in the front margin: sideways along it allowed", c == DriveCommand(0.0, 0.15, 0.0), c)
 
-# Wall on the left at 0.25 m: 8.5 cm room to the margin, less than the
-# stopping distance at 0.25 m/s (about 13 cm). At 0.30 m it is enough without
-# braking since the 4 cm margin (previously 6 cm), so there is nothing to check there.
+# Wall on the left at 0.25 m: 4.5 cm room to the 8 cm margin, less than the
+# stopping distance at 0.25 m/s (about 13 cm).
 li.s = scan(segments=[(-2.0, 0.25, 2.0, 0.25)])
 c = guard.check(DriveCommand(0.0, 0.25, 0.0)).command
 check("wall left: sideways to the left braked", 0.0 <= c.vy < 0.25, c)
@@ -207,6 +210,38 @@ check("watchdog: switched off -> no old result", wd.last_check is None)
 config.AUTONOMOUS_GUARD_ACTIVE = True
 
 check("DriveGuard margin smaller than planner margin", config.GUARD_MARGIN_M < config.AVOID_MARGIN_M)
+
+# Scan memory: a thin leg in one scan and missing from the next still blocks.
+config.GUARD_MEMORY_S = MEMORY_S
+leg = (0.30, 0.0, 0.015)  # 3 cm leg, 15 cm in front of the bumper
+mem_li = Lidar()
+mem = DriveGuard(mem_li)
+mem_li.s = scan(circles=[leg], age=0.15)
+mem.check(STOP)
+mem_li.s = scan(segments=[(5.0, -5.0, 5.0, 5.0)])
+p = mem.check(DriveCommand(0.25, 0.0, 0.0))
+check("memory: leg missing from this scan still brakes", p.command.vx < 0.25, p)
+c = mem.check(DriveCommand(0.0, 0.25, 0.0)).command
+check("memory: driving sideways away from it is free", c == DriveCommand(0.0, 0.25, 0.0), c)
+# the robot drove 0.25 m left meanwhile: the remembered leg is now behind
+# its right front corner, ahead is free
+mem2_li = Lidar()
+mem2 = DriveGuard(mem2_li)
+mem2_li.s = scan(circles=[leg], age=0.3)
+mem2.check(STOP)
+mem2._moves = [(mem2_li.s.timestamp, 0.0, 1.0, 0.0)]
+mem2_li.s = scan(segments=[(5.0, -5.0, 5.0, 5.0)], age=0.05)
+c = mem2.check(DriveCommand(0.25, 0.0, 0.0)).command
+check("memory: point moved with the robot's own motion", c == DriveCommand(0.25, 0.0, 0.0), c)
+# not asked for a while (manual driving): the memory is dropped
+mem3_li = Lidar()
+mem3 = DriveGuard(mem3_li)
+mem3_li.s = scan(circles=[leg], age=0.15)
+mem3.check(STOP)
+mem3._last_check -= config.GUARD_MEMORY_GAP_S + 0.1
+mem3_li.s = scan(segments=[(5.0, -5.0, 5.0, 5.0)])
+c = mem3.check(DriveCommand(0.25, 0.0, 0.0)).command
+check("memory: dropped after a gap without checks", c == DriveCommand(0.25, 0.0, 0.0), c)
 
 
 # --- Part 2: follow distance from the lidar cluster ----------------------------

@@ -112,9 +112,8 @@ class SafetyWatchdog:
         (can be switched off in the app).
 
         ``margin_m`` changes the distance the DriveGuard keeps for autonomous
-        commands (default ``GUARD_MARGIN_M``). The health check's nudge needs
-        it because it deliberately drives up to contact; the speed and
-        battery limits still apply.
+        commands (default ``GUARD_MARGIN_M``); the speed and battery limits
+        still apply.
         """
         now = time.monotonic()
         limit_xy_x, limit_xy_y = config.MAX_SPEED_X, config.MAX_SPEED_Y

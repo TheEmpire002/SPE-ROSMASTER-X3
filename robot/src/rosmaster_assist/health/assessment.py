@@ -160,10 +160,8 @@ def _kp_px(person: dict, index: int) -> tuple[float, float] | None:
     return kp[index][0] * config.CAMERA_WIDTH, kp[index][1] * config.CAMERA_HEIGHT
 
 
-# yolov8 pose keypoints: nose and eyes for eye contact, knees and ankles
-# for the nudge
+# yolov8 pose keypoints: nose and eyes for eye contact, knees for posture
 HEAD_POINTS = (0, 1, 2)
-LEG_POINTS = (13, 14, 15, 16)
 KNEE_POINTS = (13, 14)
 
 #: body postures (``posture``); upright ones make stillness harmless
@@ -617,9 +615,9 @@ def count(checks: dict[str, dict], state: str = FLAGGED) -> int:
 def overall_verdict(checks: dict[str, dict], reaction: bool | None = None) -> dict:
     """Summary for the web app: level and one sentence.
 
-    ``reaction`` is the result of nudging (None: not nudged). Emergency
-    means: lying or on the floor, not moving and not answering -- and no
-    reaction to nudging either, if nudged.
+    ``reaction`` True: the person reacted in some other way (None: not
+    known). Emergency means: lying or on the floor, not moving and not
+    answering.
     """
     n = count(checks)
     position = checks["liegend"]["zustand"] == FLAGGED or checks["boden"]["zustand"] == FLAGGED

@@ -1626,3 +1626,30 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Problem:** After merging "drive closer to a person found from afar" (`_close_in`), the wheel slip test failed: with the person invisible to lidar and drive guard, the robot pushed against them while closing in and then a second time when driving up to nudge (0.95 m odometry drift, limit 0.6 m).
 - **Fix:** `_close_in` uses the same slip check as the approach and stops when the wheels spin; the nudge approach then knows it already stands at the person and does not push again. Stops on missed detection frames in `_close_in` brake along the ramp (`_halt`), like the helper search.
 - **Result:** Full `test_health.py` passes.
+
+### 09.12.2026 – Helper search plans a short tour instead of the same path every time (Marlon, with Claude)
+
+- **What:** `health/search.py` orders the helper search points by path length on the map (breadth-first search on a 0.2 m grid, `HEALTH_HELPER_PATH_STEP_M`): nearest-neighbour tour plus 2-opt, so one room is finished before the robot goes through the door to the next one, and points it cannot reach are dropped. With `HEALTH_RANDOM_ROUTE` the grid gets a random shift per search and per round. Round 1 starts where the check began, later rounds are planned again from where the robot stands. A small pull towards the cell centre keeps two search points of neighbouring cells from landing side by side in a wide room.
+- **Why:** The points came from a fixed grid, were sorted by straight-line distance and replayed each round, so every search drove exactly the same path, and a point behind a wall counted as close.
+- **Result:** Six new checks in `test_health.py` with a two-room map (one room after the other, other spots with a shifted grid, starting spot first, unreachable room left out). Decision E19.
+- **Open:** Try it on the robot with a real map of two rooms.
+
+### 09.12.2026 – Drive guard remembers thin legs (Marlon, with Claude)
+
+- **What:** The drive guard keeps the lidar points of the last `GUARD_MEMORY_S` (0.4 s, about three scans), moved along with the commands it let through; after `GUARD_MEMORY_GAP_S` (0.3 s) without a check the memory is dropped. `GUARD_MARGIN_M` went from 0.04 to 0.08 m, `AVOID_MARGIN_M` (planner) from 0.05 to 0.10 m.
+- **Why:** Table and chair legs give the RPLIDAR A1 one point per turn or none, so the robot drove straight into them.
+- **Result:** New memory checks in `test_guard.py`. Decision E19. The bigger planner margin broke `test_detour` (homing past something low and invisible): the spot where it got stuck was remembered only as wide as the robot, so the next try hit the same thing a little further over. The remembered spot now reaches `PROGRESS_PHANTOM_SIDE_M` (0.10 m) beyond the robot on each side.
+- **Open:** A `GUARD_MARGIN_M` stored on the robot's settings page overrides the new default; check it there. Real test against chair legs. The depth camera is still not used for following or the healthbot's own drives.
+
+### 09.12.2026 – 3D model of the robot rebuilt from photos (Marlon, with Claude)
+
+- **What:** The robot in the presentation mode (`webapp/robot3d.js`) was rebuilt from the photos in `media/`: green plates, black frame with motors, battery underneath, Orbbec bar in front, Pi with Hailo and the white camera mount, speaker, brass pillars and acrylic top plate at the back, gooseneck microphone, lidar on top. Wheels with green rollers. Labels (lidar, camera, Pi, wheels, battery, speaker) point at the new parts; the start view of `praesentation.js` frames the taller robot.
+- **Why:** The old model did not look like our robot.
+- **Result:** Checked with a headless render from four angles.
+- **Open:** Look at it on the presentation screen.
+
+### 09.12.2026 – Anstupsen removed from the healthbot (Marlon, with Claude)
+
+- **What:** The step `anstupsen` is gone: approach, contact detection, aiming at the legs and all `HEALTH_NUDGE_*` settings were deleted (`health/procedure.py`, `config.py`). Whoever lies, is on the floor or sits slumped and gives no understood answer now gets help right away. If the wheels spin against the person while closing in, the robot backs off `HEALTH_HELP_BACK_M` at once. The status fields `stupser` and `stupsen_aktiv` stay (always empty/false) so the web app contract holds; the healthbot page and the presentation no longer show the step.
+- **Why:** Nudging never worked reliably on the robot, and a robot that pushes a person is hard to make safe. Using the depth camera to make it precise would have been a lot of work for a step we did not want to keep.
+- **Result:** `test_health.py` updated (nudge cases removed, the moving person and the follow-up "hilfe" got their own cases). Decision E19, `docs/api.md` updated.

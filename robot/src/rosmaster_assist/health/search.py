@@ -63,19 +63,125 @@ def room_field(occ_map, maximum: float):
     return distance_field(blocked, occ_map.resolution, maximum)[1:-1, 1:-1]
 
 
+def _coarse_free(occ_map, step_m: float):
+    """Free grid of ``step_m`` cells for path lengths, and the factor to the map.
+
+    a coarse cell counts as free only without any wall cell in it, so the
+    coarse grid never connects two rooms through a wall
+    """
+    k = max(1, int(round(step_m / occ_map.resolution)))
+    h, w = occ_map.height, occ_map.width
+    hh, ww = -(-h // k), -(-w // k)
+    free = np.zeros((hh * k, ww * k), dtype=bool)
+    wall = np.zeros((hh * k, ww * k), dtype=bool)
+    free[:h, :w] = np.asarray(occ_map.free, dtype=bool)
+    wall[:h, :w] = np.asarray(occ_map.occupied, dtype=bool)
+    free = free.reshape(hh, k, ww, k).any(axis=(1, 3))
+    wall = wall.reshape(hh, k, ww, k).any(axis=(1, 3))
+    return free & ~wall, k
+
+
+def _path_steps(free, src) -> np.ndarray:
+    """Steps from ``src`` (row, col) over free cells, -1 where unreachable.
+
+    straight steps every round, diagonal ones every other round: close to the
+    real path length without a priority queue
+    """
+    dist = np.full(free.shape, -1, dtype=np.int32)
+    if not (0 <= src[0] < free.shape[0] and 0 <= src[1] < free.shape[1]) or not free[src]:
+        return dist
+    front = np.zeros_like(free)
+    front[src] = True
+    reached = front.copy()
+    dist[src] = 0
+    k = 0
+    while front.any():
+        k += 1
+        grow = front.copy()
+        grow[1:] |= front[:-1]
+        grow[:-1] |= front[1:]
+        grow[:, 1:] |= front[:, :-1]
+        grow[:, :-1] |= front[:, 1:]
+        if k % 2:
+            grow[1:, 1:] |= front[:-1, :-1]
+            grow[1:, :-1] |= front[:-1, 1:]
+            grow[:-1, 1:] |= front[1:, :-1]
+            grow[:-1, :-1] |= front[1:, 1:]
+        new = grow & free & ~reached
+        dist[new] = k
+        reached |= new
+        front = new
+    return dist
+
+
+def _coarse_cell(occ_map, free, k: int, xy):
+    """The coarse cell of ``xy``, or the nearest free one within 1 m (robot by a wall)."""
+    ix, iy = occ_map.cell(xy[0], xy[1]) if hasattr(occ_map, "cell") else (
+        int(math.floor((xy[0] - occ_map.origin[0]) / occ_map.resolution)),
+        int(math.floor((xy[1] - occ_map.origin[1]) / occ_map.resolution)))
+    cy, cx = int(iy) // k, int(ix) // k
+    reach = max(1, int(round(1.0 / (occ_map.resolution * k))))
+    best = None
+    for dy in range(-reach, reach + 1):
+        for dx in range(-reach, reach + 1):
+            y, x = cy + dy, cx + dx
+            if 0 <= y < free.shape[0] and 0 <= x < free.shape[1] and free[y, x]:
+                d = dx * dx + dy * dy
+                if best is None or d < best[0]:
+                    best = (d, (y, x))
+    return None if best is None else best[1]
+
+
+def _tour(dist: np.ndarray, first_fixed: bool) -> list[int]:
+    """Order of points 1..n (0 is the start) with a short open path.
+
+    nearest neighbour, then 2-opt; with ``first_fixed`` point 1 stays first
+    """
+    n = dist.shape[0]
+    rest = list(range(2 if first_fixed else 1, n))
+    order = [1] if first_fixed else []
+    here = 1 if first_fixed else 0
+    while rest:
+        nxt = min(rest, key=lambda j: dist[here, j])
+        rest.remove(nxt)
+        order.append(nxt)
+        here = nxt
+    path = [0] + order
+    lo = 2 if first_fixed else 1
+    better = True
+    while better:
+        better = False
+        for i in range(lo, len(path) - 1):
+            for j in range(i + 1, len(path)):
+                a, b = path[i - 1], path[i]
+                c = path[j]
+                d = path[j + 1] if j + 1 < len(path) else None
+                old = dist[a, b] + (dist[c, d] if d is not None else 0.0)
+                new = dist[a, c] + (dist[b, d] if d is not None else 0.0)
+                if new < old - 1e-9:
+                    path[i:j + 1] = reversed(path[i:j + 1])
+                    better = True
+    return path[1:]
+
+
 def search_points(occ_map, start, spacing: float, clearance: float,
                   max_count: int, avoid=None, avoid_m: float = 0.0,
-                  min_clearance: float | None = None) -> list[tuple[float, float]]:
-    """One free point per grid cell over the map, nearest first, then nearest neighbour.
+                  min_clearance: float | None = None, offset=(0.0, 0.0),
+                  first=None, step_m: float | None = None) -> list[tuple[float, float]]:
+    """One free point per grid cell over the map, in the order of a short drive.
 
     Each cell takes its spot farthest from walls and unknown areas (the
     middle of the room), and only if it has ``clearance`` there; a cell
     without such a spot takes one with ``min_clearance`` (narrow hall, only
-    used when smaller than ``clearance``). The
-    order keeps the drives between the points short. Unreachable points are
-    not filtered here: homing gives up on them and the search goes on.
-    Points closer than ``avoid_m`` to ``avoid`` (the person on the floor)
-    are left out.
+    used when smaller than ``clearance``). Points closer than ``avoid_m`` to
+    ``avoid`` (the person on the floor) are left out.
+
+    The order follows the path lengths around walls (not straight lines):
+    the nearest points, a nearest-neighbour tour, then 2-opt. Points the
+    robot cannot reach on the map are dropped. ``offset`` (share of a cell
+    in x and y) shifts the grid, so each search looks at other spots.
+    ``first`` (e.g. where the check started, someone reported from there)
+    is visited first if it is free, reachable and away from the person.
     """
     if occ_map is None:
         return []
@@ -91,23 +197,103 @@ def search_points(occ_map, start, spacing: float, clearance: float,
         near = np.hypot(wx[None, :] - avoid[0], wy[:, None] - avoid[1]) < avoid_m
         field = np.where(near, -1.0, field)
     cells = max(1, int(round(spacing / occ_map.resolution)))
+    oy = -int(round((float(offset[1]) % 1.0) * cells))
+    ox = -int(round((float(offset[0]) % 1.0) * cells))
+    # the field is capped, so in a wide room a whole cell ties: a tiny pull
+    # to the cell centre keeps argmax out of the corner (two corners of
+    # neighbouring cells would end up side by side)
+    gy, gx = np.mgrid[0:cells, 0:cells]
+    pull = 1e-4 * np.hypot(gy - (cells - 1) / 2, gx - (cells - 1) / 2) / cells
     candidates = []
-    for y0 in range(0, occ_map.height, cells):
-        for x0 in range(0, occ_map.width, cells):
-            block = field[y0:y0 + cells, x0:x0 + cells]
+    for y0 in range(oy, occ_map.height, cells):
+        for x0 in range(ox, occ_map.width, cells):
+            ya, xa = max(0, y0), max(0, x0)
+            block = field[ya:y0 + cells, xa:x0 + cells]
             if block.size == 0:
                 continue
-            j = int(np.argmax(block))
+            centred = block - pull[ya - y0:ya - y0 + block.shape[0], xa - x0:xa - x0 + block.shape[1]]
+            j = int(np.argmax(centred))
             by, bx = divmod(j, block.shape[1])
             if float(block[by, bx]) < need:
                 continue
-            wx, wy = occ_map.world(x0 + bx, y0 + by)
-            candidates.append((float(wx), float(wy)))
-    order = []
+            wx, wy = occ_map.world(xa + bx, ya + by)
+            candidates.append((float(block[by, bx]), float(wx), float(wy)))
+    # a shifted grid cuts slivers at cell edges: of two points closer than
+    # half the spacing only the freer one stays
+    candidates.sort(key=lambda c: -c[0])
+    kept: list[tuple[float, float]] = []
+    for _, wx, wy in candidates:
+        if all(math.dist((wx, wy), q) >= spacing / 2 for q in kept):
+            kept.append((wx, wy))
+    candidates = kept
     here = (float(start[0]), float(start[1]))
-    while candidates and len(order) < max_count:
-        i = min(range(len(candidates)), key=lambda j: math.dist(candidates[j], here))
-        here = candidates.pop(i)
+    if first is not None:
+        first = (float(first[0]), float(first[1]))
+        if (not occ_map.is_free(*first) or math.dist(first, here) < 0.5
+                or (avoid is not None and math.dist(first, avoid) < avoid_m)):
+            first = None
+    step = config.HEALTH_HELPER_PATH_STEP_M if step_m is None else step_m
+    free, k = _coarse_free(occ_map, step)
+    src = _coarse_cell(occ_map, free, k, here)
+    from_start = _path_steps(free, src) if src is not None else None
+
+    def cell_of(p):
+        return _coarse_cell(occ_map, free, k, p)
+
+    cand_cells = [cell_of(p) for p in candidates]
+    reach = []
+    if from_start is not None:
+        for p, c in zip(candidates, cand_cells):
+            if c is not None and from_start[c] >= 0:
+                reach.append((float(from_start[c]), p, c))
+    if not reach:
+        # map and pose disagree (robot off the map): straight lines then
+        reach = [(math.dist(p, here), p, None) for p in candidates]
+        reach.sort(key=lambda r: r[0])
+        points = [r[1] for r in reach]
+        if first is not None:
+            points.insert(0, first)
+        return _straight_order(points, here, max_count, first is not None)
+    reach.sort(key=lambda r: r[0])
+    room = max_count - (1 if first is not None else 0)
+    # the nearest ones by path, a few more than needed for a good tour
+    pool = reach[:max(0, 2 * room)]
+    points = [r[1] for r in pool]
+    pcells = [r[2] for r in pool]
+    if first is not None:
+        fc = cell_of(first)
+        if fc is not None and from_start[fc] >= 0:
+            points.insert(0, first)
+            pcells.insert(0, fc)
+        else:
+            first = None
+    if not points:
+        return []
+    nodes = [src] + pcells
+    n = len(nodes)
+    dist = np.zeros((n, n))
+    for i, c in enumerate(nodes):
+        steps = _path_steps(free, c)
+        for j, d in enumerate(nodes):
+            v = steps[d]
+            dist[i, j] = float(v) if v >= 0 else 1e6
+    order = _tour(dist, first is not None)
+    # cut to max_count along the tour, then tighten the shorter tour again
+    keep = order[:max_count]
+    sub = [0] + keep
+    order = _tour(dist[np.ix_(sub, sub)], first is not None)
+    return [points[sub[i] - 1] for i in order]
+
+
+def _straight_order(points, here, max_count: int, first_fixed: bool) -> list[tuple[float, float]]:
+    order = []
+    rest = list(points)
+    if first_fixed and rest:
+        here = rest.pop(0)
+        order.append(here)
+    while rest and len(order) < max_count:
+        i = min(range(len(rest)), key=lambda j: math.dist(rest[j], here))
+        here = rest.pop(i)
         order.append(here)
     return order
 

@@ -146,7 +146,7 @@ SETTINGS: list[Setting] = [
                 "m", 0.02, 0.3, 0.01,
                 help_text="So viel Luft hält die Roboterkante beim Erkunden, Kartieren, bei der "
                       "Heimfahrt und beim Folgen mindestens. Gebremst wird vorher stufenlos. "
-                      "Unter dem Rand der Bogenplanung (AUSWEICH_RAND_M, 5 cm) lassen, sonst "
+                      "Unter dem Rand der Bogenplanung (AUSWEICH_RAND_M, 10 cm) lassen, sonst "
                       "bremst er geplante Bögen ab."),
 
     # --- Cameras

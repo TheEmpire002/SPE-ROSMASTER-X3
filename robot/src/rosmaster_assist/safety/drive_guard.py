@@ -30,6 +30,11 @@ Since 03.11. this is the only protection layer for autonomous driving (in
 the watchdog with ``source="autonom"``). The former ``AutonomousGuard``
 only checked a strip in the driving direction; taken over from it are the
 age of the oldest scan point and preparing the points once per scan.
+
+Thin legs (table, chair) give the A1 one point or none per turn, so they
+flicker in and out of the scans. Since 09.12. the guard keeps the points of
+the last ``GUARD_MEMORY_S`` and moves them along with the commands it let
+through, so a leg missing from one scan still blocks.
 """
 
 from __future__ import annotations
@@ -83,6 +88,12 @@ class DriveGuard:
         self._scan = None
         self._scan_version = None
         self._scan_points = None
+        # lidar points of earlier scans in the frame of their scan, with
+        # the scan time: (timestamp, points)
+        self._history: list[tuple[float, object]] = []
+        # commands let through, to move remembered points: (time, vx, vy, omega)
+        self._moves: list[tuple[float, float, float, float]] = []
+        self._last_check = -1e9
 
     def check(self, cmd: DriveCommand, margin_m: float | None = None) -> Check:
         """Compute the allowed command.
@@ -90,8 +101,45 @@ class DriveGuard:
         ``margin_m`` is the minimum distance the robot's edge should keep
         (default ``GUARD_MARGIN_M``).
         """
+        now = time.monotonic()
+        if now - self._last_check > config.GUARD_MEMORY_GAP_S:
+            # not asked for a while: the robot may have moved without us
+            # (manual driving), remembered points are no longer valid
+            self._history.clear()
+            self._moves.clear()
+        self._last_check = now
         if cmd.is_stop():
+            # still read each scan: standing, it must remember the leg too
+            self._points()
+            self._moved(now, STOP)
             return Check(cmd, 1.0, None, None)
+        result = self._check(cmd, margin_m)
+        self._moved(now, result.command)
+        return result
+
+    def _moved(self, now: float, cmd: DriveCommand) -> None:
+        self._moves.append((now, cmd.vx, cmd.vy, cmd.omega))
+        horizon = now - config.GUARD_MEMORY_S - 1.0
+        while len(self._moves) > 1 and self._moves[1][0] < horizon:
+            self._moves.pop(0)
+
+    def _motion(self, t0: float, t1: float) -> tuple[float, float, float]:
+        """Pose change (dx, dy, dtheta) from t0 to t1 in the frame at t0, from the commands."""
+        x = y = th = 0.0
+        moves = self._moves
+        for i, (t, vx, vy, w) in enumerate(moves):
+            end = moves[i + 1][0] if i + 1 < len(moves) else t1
+            a, b = max(t, t0), min(end, t1)
+            if b <= a:
+                continue
+            dt = b - a
+            c, s = math.cos(th), math.sin(th)
+            x += (vx * c - vy * s) * dt
+            y += (vx * s + vy * c) * dt
+            th += w * dt
+        return x, y, th
+
+    def _check(self, cmd: DriveCommand, margin_m: float | None) -> Check:
         margin = config.GUARD_MARGIN_M if margin_m is None else margin_m
 
         points, age = self._points()
@@ -205,6 +253,10 @@ class DriveGuard:
         import numpy as np
 
         points = scan.points()
+        if scan is not self._scan or self._remembered is None:
+            # once per scan: only the depth points changed otherwise
+            self._remembered = self._with_memory(scan.timestamp, points)
+        points = self._remembered
         if extra is not None:
             more = extra.points()
             if len(more):
@@ -219,6 +271,28 @@ class DriveGuard:
             points = points[_distance_to_area(points[:, 0], points[:, 1]) > 0.01]
         self._scan, self._scan_version, self._scan_points = scan, version, points
         return points, age
+
+    _remembered = None
+
+    def _with_memory(self, stamp: float, points):
+        """Current lidar points plus those of the last GUARD_MEMORY_S, moved to now."""
+        import numpy as np
+
+        if config.GUARD_MEMORY_S <= 0.0:
+            return points
+        older = [(t, p) for t, p in self._history if stamp - t <= config.GUARD_MEMORY_S]
+        self._history = older + [(stamp, points)]
+        if not older:
+            return points
+        parts = [points] if len(points) else []
+        for t, p in older:
+            if not len(p):
+                continue
+            dx, dy, th = self._motion(t, stamp)
+            c, s = math.cos(th), math.sin(th)
+            qx, qy = p[:, 0] - dx, p[:, 1] - dy
+            parts.append(np.column_stack((c * qx + s * qy, -s * qx + c * qy)))
+        return np.concatenate(parts) if parts else points
 
     @staticmethod
     def _free_time(cmd: DriveCommand, points, margin: float, age: float) -> float | None:

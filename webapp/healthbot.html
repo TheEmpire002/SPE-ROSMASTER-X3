@@ -39,7 +39,6 @@
       <li data-state="anfahrt">Anfahrt</li>
       <li data-state="gesamtbild">Gesamtbild</li>
       <li data-state="ansprechen">Ansprechen</li>
-      <li data-state="anstupsen">Anstupsen</li>
       <li data-state="hilfe_suchen">Hilfe suchen</li>
       <li data-state="hinfuehren">Hinführen</li>
       <li data-state="end">Ergebnis</li>
@@ -56,9 +55,6 @@
       </label>
     </div>
     <p id="hb-start-error" class="hb-note zs-error" hidden></p>
-    <p id="hb-nudge-off" class="hb-note" hidden>
-      Anstupsen ist in der Konfiguration ausgeschaltet (HEALTH_NUDGE_ACTIVE).
-    </p>
   </section>
 
   <!-- the map the robot uses, drawn like on /map; tapping sets the goal -->
@@ -158,12 +154,6 @@
       Wird sie geschlossen oder die Live-Erkennung ausgeschaltet, schaltet der Roboter sie nach
       wenigen Sekunden wieder ab (außer während einer Prüfung).
     </p>
-  </section>
-
-  <section class="panel">
-    <h2>Anstupsen</h2>
-    <p id="hb-no-nudges" class="diag-leer">Noch nicht angestupst.</p>
-    <ul id="hb-nudges" class="hb-nudges"></ul>
   </section>
 
   <section class="panel">

@@ -1,9 +1,9 @@
-"""Healthbot procedure: drive there, overview, address, nudge, get help.
+"""Healthbot procedure: drive there, overview, address, get help.
 
 States (``status()["zustand"]``)::
 
     bereit -> anfahrt -> gesamtbild -> ansprechen -+-> nachfrage --> hilfe | ansprechbar
-                                                   +-> anstupsen -+     |
+                                                   +-> hilfe            |
                                                    +-> unauffaellig     v
                                                        ansprechbar   hilfe_suchen -> hinfuehren -> hilfe
 
@@ -17,9 +17,9 @@ shown as traffic lights in ``checks``. The web app shows both so it stays
 clear *why* the robot raises an alarm.
 
 Driving only via ``SafetyWatchdog.submit(source="autonom")``: speed limit,
-dead man's switch and drive guard apply here too. While nudging, the drive
-guard margin is lowered to ``HEALTH_NUDGE_MARGIN_M`` -- otherwise the robot
-would always stop a few centimetres short of the person and never touch them.
+dead man's switch and drive guard apply here too. The robot never touches
+the person: nudging them ("anstupsen") was removed on 09.12., it did not
+work reliably and a robot pushing a person is hard to make safe.
 
 When a check ends (any outcome), ``on_finished(record)`` receives a complete,
 JSON-serialisable record of it; see ``Healthbot._record``.
@@ -44,17 +44,12 @@ from ..safety import drive_guard
 from . import assessment as am
 from . import search
 
-# nudge end when the drive guard holds (depth/memory see the person just in
-# front of the robot) instead of the wheels pushing against them
-GUARD_HOLDS = "Fahrschutz hält"
-
 log = logging.getLogger(__name__)
 
 READY = "bereit"
 APPROACH = "anfahrt"
 OVERVIEW = "gesamtbild"
 ADDRESS = "ansprechen"
-NUDGE = "anstupsen"
 FOLLOW_UP = "nachfrage"
 HELP = "hilfe"
 SEEK_HELP = "hilfe_suchen"
@@ -68,7 +63,6 @@ _TICK_S = 0.1  # far below the watchdog's dead man time (0.5 s)
 _SCAN_MAX_AGE_S = 1.0
 _TURN_MAX_S = 10.0
 _BACK_MAX_S = 4.0
-_REACTION_S = 2.5  # after each nudge, watch this long for movement or words
 _SPEAK_MAX_S = 15.0
 _CLOSE_LOST_S = 1.5  # closing in: out of sight this long ends the drive
 _MUSIC_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
@@ -133,7 +127,6 @@ class Healthbot:
         # true while observing: a moving tilt servo would shift all keypoints
         # and look like the person moving
         self._camera_still = False
-        self._nudges: list[dict] = []
         # drive connection lost: since when (monotonic), total paused time and
         # whether a homing drive was cut off by it
         self._drive_lost_at: float | None = None
@@ -166,10 +159,6 @@ class Healthbot:
         self._posture: str | None = None
         self._viewpoints: list[dict] = []
         self._helper: dict | None = None
-        # lying, on the floor or slumped: then no clear answer means nudging
-        self._down_position = False
-        # closing in ended with spinning wheels: it already touches the person
-        self._against_person = False
         self._music: dict = {"played": False, "error": None}
         # drive dropouts in this check, and how many it came back from
         self._drive_losses = 0
@@ -204,9 +193,10 @@ class Healthbot:
             "urteil": self._verdict,
             "ziel": self._target,
             "alarm": self._alarm,
-            "stupser": list(self._nudges),
+            # nudging was removed (09.12.); the fields stay for the web app contract
+            "stupser": [],
             "wache": self.watch,
-            "stupsen_aktiv": config.HEALTH_NUDGE_ACTIVE,
+            "stupsen_aktiv": False,
             "person": self._person_summary(),
             # the app shows this camera and draws the person's keypoints on it
             "kamera": (self._wide_pose.camera_name if self._view == WIDE_VIEW and self._wide_pose is not None
@@ -329,7 +319,6 @@ class Healthbot:
         self._verdict = None
         self._alarm = False
         self._person = None
-        self._nudges = []
         self._reset_record()
         self._started_at = time.time()
         self._source = source
@@ -584,8 +573,6 @@ class Healthbot:
             "posture": self._posture,
             "viewpoints": [dict(v) for v in self._viewpoints],
             "helper": None if self._helper is None else dict(self._helper),
-            "nudges": [dict(n, gehoert=list(n.get("gehoert") or [])) for n in self._nudges],
-            "nudge_active": config.HEALTH_NUDGE_ACTIVE,
             "spoken": [dict(s) for s in self._spoken],
             "music": dict(self._music),
             "person_last": self._person_summary(),
@@ -616,10 +603,10 @@ class Healthbot:
 
     # ------------------------------------------------------------------ helpers
 
-    def _drive(self, vx: float = 0.0, omega: float = 0.0, margin_m: float | None = None) -> DriveCommand:
+    def _drive(self, vx: float = 0.0, omega: float = 0.0) -> DriveCommand:
         if self._drive_lost_at is not None:
             return self._watchdog.submit(DriveCommand(), source="autonom")
-        return self._watchdog.submit(DriveCommand(vx=vx, omega=omega), source="autonom", margin_m=margin_m)
+        return self._watchdog.submit(DriveCommand(vx=vx, omega=omega), source="autonom")
 
     def _halt(self) -> None:
         """Brake along the watchdog ramp instead of cutting the motors.
@@ -790,21 +777,12 @@ class Healthbot:
             return self._bearing_match(near, last, accept) or (am.track(wide, last) if wide else None)
         return (am.track(near, last) if near else None) or self._bearing_match(wide, last, accept)
 
-    def _distance(self, person: dict | None, leg_angle: float | None = None) -> float | None:
+    def _distance(self, person: dict | None) -> float | None:
         """Lidar distance to the person (nearest point of their piece),
-        otherwise the nearest thing straight ahead. With ``leg_angle`` the
-        distance to the legs in a narrow window."""
+        otherwise the nearest thing straight ahead."""
         points = self._points()
         if points is None:
             return None
-        if leg_angle is not None:
-            # only the nearest point in the window: the piece would grow over
-            # the whole body and give the distance to its nearest part
-            p = np.asarray(points, dtype=float)
-            w = np.degrees(np.arctan2(p[:, 1], p[:, 0]))
-            near = p[np.abs((w - leg_angle + 180.0) % 360.0 - 180.0) <= config.HEALTH_LEG_HALF_DEG]
-            if len(near):
-                return float(np.min(np.hypot(near[:, 0], near[:, 1])))
         if person is not None:
             half = (person["box"][2] - person["box"][0]) * self._fov(person) / 2
             piece = am.lidar_piece(points, person["winkel"], half)
@@ -873,11 +851,6 @@ class Healthbot:
     def _part_angle(self, person: dict | None, indices) -> float | None:
         assert self._pose is not None
         return am.part_angle(person, indices, self._fov(person))
-
-    def _leg_angle(self, person: dict | None) -> float | None:
-        if not config.HEALTH_NUDGE_AT_LEGS:
-            return None
-        return self._part_angle(person, am.LEG_POINTS)
 
     async def _aim(self, indices, duration: float) -> float | None:
         """Turn until the body part (keypoints) is centred in the image.
@@ -983,7 +956,6 @@ class Healthbot:
             # against the person or something the lidar and guard miss
             if driven.vx > 0.0 and self._slipping(slip, start):
                 reason = "Räder drehen durch"
-                self._against_person = True
                 break
             if driven.vx <= 0.0:
                 slip.reset()
@@ -998,6 +970,9 @@ class Healthbot:
             await self._tick()
         self._halt()
         self._note(f"näher heran: {reason} nach {self._travelled(start):.2f} m")
+        if reason == "Räder drehen durch":
+            # pressed against the person: room for them, and to turn later
+            await self._make_room()
         return self._seen() or person
 
     def _travelled(self, start: tuple[float, float, float]) -> float:
@@ -1383,10 +1358,9 @@ class Healthbot:
         if self._posture is not None:
             self._note(f"Haltung: {am.POSTURE_TEXT.get(self._posture, self._posture)}")
         # lying, on the floor or slumped in a chair: whoever does not answer
-        # gets nudged (robot test: a slumped person was never nudged)
+        # gets help
         position = (any(self._checks[n]["zustand"] == am.FLAGGED for n in ("liegend", "boden"))
                     or self._posture == "zusammengesackt")
-        self._down_position = position
 
         # 3. address
         self._note("spricht die Person an", ADDRESS)
@@ -1399,7 +1373,7 @@ class Healthbot:
         self._verdict = am.overall_verdict(self._checks)
 
         # only a real answer counts: scraps of talk nearby are no reaction
-        # and must not skip the nudging (robot test 07.12.)
+        # and must not skip the alarm (robot test 07.12.)
         if am.understood(heard):
             # the answer to "geht es ihnen gut?" counts now (robot test:
             # "mir geht's gut" changed nothing)
@@ -1418,30 +1392,18 @@ class Healthbot:
             await self._follow_up()
             return
         if not position:
-            # whoever stands or sits is not nudged, even without an answer
+            # whoever stands or sits gets no alarm, even without an answer
             # (headphones, no interest, microphone misheard)
             self._note("liegt nicht -- Person scheint wohlauf", UNREMARKABLE)
             await self._send("info", "Healthbot: keine Auffälligkeit")
             await self._home()
             return
 
-        # 4. nudge
-        if config.HEALTH_NUDGE_ACTIVE:
-            reaction = await self._nudge_all()
-            self._verdict = am.overall_verdict(self._checks, reaction)
-            if reaction:
-                await self._follow_up(nudged=True)
-                return
-        else:
-            self._note("Anstupsen abgeschaltet (config.HEALTH_NUDGE_ACTIVE)")
+        # 4. lying and no answer: get help
         await self._help()
 
-    async def _follow_up(self, nudged: bool = False) -> None:
-        """The person reacts -- but do they need help?
-
-        no clear answer from someone lying there: nudge first (unless done
-        already), so every sign is checked before the alarm
-        """
+    async def _follow_up(self) -> None:
+        """The person reacts -- but do they need help?"""
         self._note("Person reagiert, fragt nach", FOLLOW_UP)
         await self._speak(config.HEALTH_QUESTION_HELP)
         heard = await self._listen(config.HEALTH_ANSWER_S, "follow_up")
@@ -1451,15 +1413,6 @@ class Healthbot:
             self._note(f"hört: „{' / '.join(heard)}“ -> {interpretation or 'unklar'}")
         if interpretation == "nein":
             await self._responsive("Person ansprechbar, braucht keine Hilfe")
-            return
-        if interpretation is None and self._down_position and not nudged and config.HEALTH_NUDGE_ACTIVE:
-            self._note("keine klare Antwort und liegt -- stupst erst an")
-            reaction = await self._nudge_all()
-            self._verdict = am.overall_verdict(self._checks, reaction)
-            if reaction:
-                await self._follow_up(nudged=True)
-            else:
-                await self._help()
             return
         # yes, help -- or no/unclear answer: when in doubt get help; a false
         # alarm costs a glance, a missed emergency more
@@ -1474,229 +1427,14 @@ class Healthbot:
         await self._speak(config.HEALTH_ANNOUNCE_OK)
         await self._home()
 
-    async def _nudge_all(self) -> bool:
-        """Nudge up to HEALTH_NUDGE_COUNT times. True on a reaction."""
-        self._note("fährt heran, um anzustupsen", NUDGE)
-        # say what is coming: a person lying there should not be startled by
-        # a silent robot touching them
-        await self._speak(config.HEALTH_NUDGE_ANNOUNCE)
-        if not await self._approach():
-            self._note("kommt nicht nah genug heran -- kein Stupsen möglich")
-            await self._make_room()
-            return False
-        for nr in range(1, config.HEALTH_NUDGE_COUNT + 1):
-            if config.HEALTH_NUDGE_AT_LEGS:
-                legs = await self._aim(am.LEG_POINTS, config.HEALTH_FACE_S)
-                self._note("zielt auf die Beine" if legs is not None
-                           else "Beine nicht zu sehen -- stupst die Körpermitte an")
-            # call first, then nudge: the ear is deaf while the robot speaks,
-            # so only what comes after the call counts as an answer
-            await self._speak(config.HEALTH_NUDGE_CALL)
-            since = time.time()
-            result = await self._nudge(nr)
-            await self._back_off()
-            history = await self._observe(_REACTION_S)
-            moved = am.motionless(history)
-            heard = self._heard_since(since)
-            if heard is not None:
-                self._answers.append({"phase": f"nudge_{nr}", "zeit": since, "texte": list(heard)})
-            heard = heard or []
-            # scraps of talk nearby are no reaction, see am.understood
-            reaction = moved["zustand"] == am.OK or am.understood(heard)
-            result.update({"reaktion": reaction, "bewegung": moved["wert"], "gehoert": heard})
-            self._nudges.append(result)
-            if reaction:
-                what = f"„{' / '.join(heard)}“" if am.understood(heard) else f"Bewegung {moved['wert']} px"
-                self._note(f"Stups {nr}: Reaktion ({what})")
-                self._check(am.motionless(history))
-                if am.understood(heard):
-                    self._check(am.answer(heard))
-                return True
-            self._note(f"Stups {nr}: keine Reaktion")
-        await self._make_room()
-        return False
-
     async def _make_room(self) -> None:
         """Back off from the person before turning to look for help: pressed
         against them it has no room to turn (robot test: got stuck)."""
         self._note(f"setzt {config.HEALTH_HELP_BACK_M:.1f} m zurück")
         await self._back_off(config.HEALTH_HELP_BACK_M)
 
-    async def _approach(self) -> bool:
-        """Slowly up to HEALTH_NUDGE_START_M (lidar) to the person, keeping
-        them centred. The normal drive guard stays on.
-
-        a person lying on the floor is below the lidar plane, so the lidar
-        distance is often the wall behind them: then only the drive guard
-        (depth camera, memory) or the wheels stopping at the body end the
-        approach. limited by distance and a generous time, not by a short
-        timeout (robot test: gave up after 15 s while still on its way)
-        """
-        if self._against_person:
-            # pushing a second time until the slip check notices again only
-            # shoves the person further (wheel slip test)
-            self._note("steht seit dem Heranfahren schon an der Person -- nah genug zum Stupsen")
-            return True
-        deadline = self._now() + config.HEALTH_APPROACH_MAX_S
-        start = self._odometry.pose()
-        began = self._now()
-        still_since: float | None = None
-        slip = _SlipCheck()
-        # last lidar distance: (distance, travelled then, time)
-        last: tuple[float, float, float] | None = None
-        blind_since: float | None = None
-        while self._now() < deadline:
-            if self._travelled(start) > config.HEALTH_APPROACH_MAX_M:
-                self._watchdog.stop()
-                self._note(f"nach {config.HEALTH_APPROACH_MAX_M:.1f} m noch nicht bei der Person -- bricht ab")
-                return False
-            p = self._seen()
-            if p is not None:
-                self._person = p
-            legs = self._leg_angle(p)
-            d = self._distance(p, legs)
-            now = self._now()
-            if d is not None:
-                last = (d, self._travelled(start), now)
-                blind_since = None
-            elif last is not None and now - last[2] <= config.HEALTH_APPROACH_BLIND_S:
-                # one scan missing or stale: the distance shrinks by the way driven
-                d = last[0] - (self._travelled(start) - last[1])
-            else:
-                blind_since = blind_since if blind_since is not None else now
-                self._watchdog.stop()
-                if now - blind_since > config.HEALTH_APPROACH_BLIND_S:
-                    self._note("kein Lidar-Abstand zur Person")
-                    return False
-                await self._tick()
-                continue
-            if d <= config.HEALTH_NUDGE_START_M:
-                self._watchdog.stop()
-                return True
-            limit = config.HEALTH_APPROACH_OMEGA_MAX
-            # towards the legs when they are seen: that is where it nudges
-            aim = legs if legs is not None else (None if p is None else p["winkel"])
-            omega = 0.0 if aim is None else max(-limit, min(limit, math.radians(aim)))
-            # faster from afar, slow just before the person
-            share = (d - config.HEALTH_NUDGE_START_M) / config.HEALTH_APPROACH_SLOWDOWN_M
-            vx = max(config.HEALTH_APPROACH_MIN_SPEED, config.HEALTH_APPROACH_SPEED * min(1.0, share))
-            driven = self._drive(vx=vx, omega=omega)
-            enough = config.HEALTH_NUDGE_START_M + config.HEALTH_APPROACH_ENOUGH_M
-            if driven.vx <= 0.0 and self._watchdog.last_check is not None and d <= enough:
-                # drive guard holds just short of the goal: close enough to nudge
-                self._watchdog.stop()
-                return True
-            if driven.vx <= 0.0 and self._holds_close():
-                # person lies lower than the lidar plane, so d measures the wall
-                # behind; depth and memory see them and the guard holds just in
-                # front (test log: only stopped, never nudged)
-                self._watchdog.stop()
-                self._note("Fahrschutz hält knapp vor der Person (Tiefe/Gedächtnis) -- nah genug zum Stupsen")
-                return True
-            # wheels turn but the scene ahead does not come closer: it pushes
-            # against the person (robot test: odometry counted on to 4 m)
-            if driven.vx > 0.0 and self._slipping(slip, start):
-                self._watchdog.stop()
-                self._note("Räder drehen durch -- steht an der Person")
-                return True
-            if driven.vx <= 0.0:
-                slip.reset()
-            # wheels stand although it drives: it touches the person already
-            vx_actual = self._odometry.velocity()[0]
-            if self._now() - began > 1.0 and driven.vx > 0.0 and vx_actual < config.HEALTH_NUDGE_STILL_MS:
-                still_since = still_since or self._now()
-                if self._now() - still_since >= config.HEALTH_NUDGE_CONTACT_S:
-                    self._watchdog.stop()
-                    self._note("Räder stehen an der Person -- nah genug zum Stupsen")
-                    return True
-            else:
-                still_since = None
-            await self._tick()
-        self._watchdog.stop()
-        return False
-
-    def _holds_close(self) -> bool:
-        """Did the drive guard hold because of an obstacle just ahead?
-        Missing lidar data does not count: then it knows nothing about the person."""
-        c = self._watchdog.last_check
-        reason = getattr(c, "reason", None)
-        free = getattr(c, "free_m", None)
-        return reason not in (None, drive_guard.NO_LIDAR) and free is not None and free <= config.HEALTH_APPROACH_ENOUGH_M
-
-    async def _nudge(self, nr: int) -> dict:
-        """One nudge: slowly forward until contact or distance limit.
-
-        Distance limit = air to the person + HEALTH_NUDGE_DEPTH_M, measured
-        by odometry -- so it pushes at most ~10 cm further than lidar or drive
-        guard see air. Contact = the wheels stop turning although it should
-        drive; if the drive guard holds first, the nudge ends with GUARD_HOLDS.
-        """
-        p = self._seen()
-        d = self._distance(p, self._leg_angle(p))
-        air = max(0.0, (d if d is not None else config.ROBOT_FRONT_M) - config.ROBOT_FRONT_M)
-        # more air than _approach allows means the lidar looks over the
-        # person at the wall; then do not trust the lidar value
-        air = min(air, config.HEALTH_NUDGE_START_M + config.HEALTH_APPROACH_ENOUGH_M - config.ROBOT_FRONT_M)
-        limit = air + config.HEALTH_NUDGE_DEPTH_M
-        self._note(f"Stups {nr}: {air:.2f} m Luft, höchstens {limit:.2f} m vor")
-        start = self._odometry.pose()
-        began = self._now()
-        still_since: float | None = None
-        # (time, way) samples: contact is little gain over HEALTH_NUDGE_CONTACT_S
-        gains: list[tuple[float, float]] = []
-        slip = _SlipCheck()
-        reason = "Zeitgrenze"
-        while self._now() - began < config.HEALTH_NUDGE_MAX_S:
-            now = self._now()
-            way = self._travelled(start)
-            if way >= limit:
-                reason = "Weggrenze"
-                break
-            driven = self._drive(vx=config.HEALTH_NUDGE_SPEED, margin_m=config.HEALTH_NUDGE_MARGIN_M)
-            # the drive guard also sees what lies below the lidar plane: its
-            # distance to contact limits the nudge depth as well
-            free = getattr(self._watchdog.last_check, "free_m", None)
-            if free is not None:
-                limit = min(limit, way + free + config.HEALTH_NUDGE_DEPTH_M)
-            gains.append((now, way))
-            while len(gains) > 1 and now - gains[1][0] >= config.HEALTH_NUDGE_CONTACT_S:
-                gains.pop(0)
-            window_full = now - gains[0][0] >= config.HEALTH_NUDGE_CONTACT_S
-            # a command scaled below the motor minimum does not move the
-            # wheels: that is the guard holding, not the person
-            pushing = driven.vx >= config.HEALTH_APPROACH_MIN_SPEED - 1e-6
-            # only watch for standstill after starting off (ramp)
-            if now - began > 0.6 and pushing and window_full and way - gains[0][1] < config.HEALTH_NUDGE_STALL_M:
-                reason = "Kontakt"
-                break
-            # the wheels turn on against the body: contact as well (robot
-            # test: it pushed against a leg and did not stop)
-            if pushing and self._slipping(slip, start):
-                reason = "Kontakt"
-                break
-            if not pushing:
-                slip.reset()
-            if now - began > 0.6 and not pushing:
-                still_since = still_since or now
-                if now - still_since >= config.HEALTH_NUDGE_CONTACT_S:
-                    if getattr(self._watchdog.last_check, "reason", None) == drive_guard.NO_LIDAR:
-                        # held because the lidar dropped out, not because of
-                        # the person; the log should say so
-                        reason = drive_guard.NO_LIDAR
-                    else:
-                        reason = GUARD_HOLDS
-                    break
-            else:
-                still_since = None
-            await self._tick()
-        self._watchdog.stop()
-        distance = self._travelled(start)
-        self._note(f"Stups {nr}: {reason} nach {distance:.2f} m")
-        return {"nr": nr, "grund": reason, "weg_m": round(distance, 3), "zeit": time.time()}
-
-    async def _back_off(self, distance: float | None = None) -> None:
+    async def _back_off(self, distance: float) -> None:
         """Back off at once so the person has room (rear has a drive guard too)."""
-        distance = config.HEALTH_NUDGE_BACK_M if distance is None else distance
         start = self._odometry.pose()
         deadline = self._now() + _BACK_MAX_S
         while self._now() < deadline and self._travelled(start) < distance:
@@ -1961,23 +1699,29 @@ class Healthbot:
             # a cancel has already stopped hard; a normal end brakes along the ramp
             self._halt()
 
-    def _helper_stops(self, victim) -> list[tuple[float, float] | None]:
+    def _helper_stops(self, victim, first_round: bool = True) -> list[tuple[float, float] | None]:
         """Where to look for a helper, None meaning right here.
 
         Never right by the person first: anyone in the same room would have
         noticed them already. With a map: search points far from the person
-        on the floor, nearest first. Without a map: the place where the check
-        started (someone reported it from there); only if it started here,
-        right here.
+        on the floor, in the order of a short drive around the walls from
+        where the robot is now; in the first round the place where the check
+        started comes first (someone reported it from there). Each call
+        shifts the grid at random (HEALTH_RANDOM_ROUTE), so a new search or
+        round looks at other spots instead of replaying the same tour.
+        Without a map: the start place; only if it started here, right here.
         """
         pose = self._frame_pose()
         occ = getattr(self._homing, "occ_map", None) if self._by_map() else None
         if occ is not None and pose is not None:
+            offset = ((random.random(), random.random()) if config.HEALTH_RANDOM_ROUTE else (0.0, 0.0))
+            first = self._origin[:2] if (first_round and self._origin is not None) else None
             for avoid_m in (config.HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M, config.HEALTH_HELPER_POINT_FALLBACK_M):
                 points = search.search_points(occ, pose[:2], config.HEALTH_HELPER_POINT_SPACING_M,
                                               config.HEALTH_HELPER_POINT_CLEARANCE_M,
                                               config.HEALTH_HELPER_POINTS_MAX, avoid=victim, avoid_m=avoid_m,
-                                              min_clearance=config.HEALTH_HELPER_POINT_MIN_CLEARANCE_M)
+                                              min_clearance=config.HEALTH_HELPER_POINT_MIN_CLEARANCE_M,
+                                              offset=offset, first=first)
                 if points:
                     return list(points)
         if self._origin is not None and pose is not None and math.dist(self._origin[:2], pose[:2]) > 0.5:
@@ -2014,6 +1758,11 @@ class Healthbot:
             if rounds > 1:
                 self._note(f"sucht weiter: Runde {rounds}")
                 self._call_out(config.HEALTH_HELPER_ROUND_CALL)
+                # plan again from here with a shifted grid: replaying the
+                # same tour drove the same path every round
+                stops = self._helper_stops(victim, first_round=False)
+                points = [s for s in stops if s is not None]
+                self._helper["suchpunkte"] = [[round(x, 2), round(y, 2)] for x, y in points]
             found = await self._search_round(victim, stops, points, until)
             if found is not None:
                 return found
@@ -2208,10 +1957,7 @@ def _thresholds() -> dict:
         "HEALTH_MOTIONLESS_PX", "HEALTH_MOTIONLESS_REF_DIAG_PX", "HEALTH_MOTION_KP_MIN_CONF",
         "HEALTH_SUSPECT_HOLD_S", "HEALTH_SUSPECT_OMEGA_FACTOR", "HEALTH_SUSPECT_MAX_S",
         "HEALTH_FLOOR_MIN_WIDTH_M", "HEALTH_FLOOR_IMAGE_BOTTOM",
-        "HEALTH_NUDGE_ACTIVE", "HEALTH_NUDGE_COUNT", "HEALTH_NUDGE_SPEED", "HEALTH_NUDGE_DEPTH_M",
-        "HEALTH_NUDGE_MARGIN_M", "HEALTH_NUDGE_START_M", "HEALTH_NUDGE_CONTACT_S",
-        "HEALTH_NUDGE_STILL_MS", "HEALTH_NUDGE_STALL_M", "HEALTH_NUDGE_MAX_S", "HEALTH_NUDGE_BACK_M",
-        "HEALTH_APPROACH_SPEED", "HEALTH_APPROACH_ENOUGH_M", "HEALTH_GOAL_TOLERANCE_M",
+        "HEALTH_GOAL_TOLERANCE_M",
         "HEALTH_BLOCKED_ENOUGH_M", "HEALTH_SEARCH_S", "HEALTH_CENTERED_DEG", "POSE_KP_MIN_CONF",
         "HEALTH_APPROACH_SLOWDOWN_M", "HEALTH_APPROACH_MIN_SPEED", "HEALTH_DRIVE_SPEED",
         "HEALTH_AREA_RADIUS_M", "HEALTH_VIEWPOINT_RADIUS_M", "HEALTH_VIEWPOINT_MAX",
@@ -2219,7 +1965,7 @@ def _thresholds() -> dict:
         "HEALTH_WORDS_UNWELL", "HEALTH_FETCH_HELP", "HEALTH_HELPER_MIN_FROM_VICTIM_M",
         "HEALTH_HELPER_SEARCH_S", "HEALTH_HELPER_POINT_SPACING_M", "HEALTH_HELPER_AWAY_M",
         "HEALTH_HELPER_CHASE_SPEED", "HEALTH_LEAD_SPEED", "HEALTH_FOLLOW_MAX_M", "HEALTH_FOLLOW_HALF_DEG",
-        "HEALTH_FOLLOW_LOST_S", "HEALTH_LEAD_TRIES", "HEALTH_HELP_BACK_M", "HEALTH_SLIP_WINDOW_S",
+        "HEALTH_FOLLOW_LOST_S", "HEALTH_LEAD_TRIES", "HEALTH_SLIP_WINDOW_S",
         "HEALTH_SLIP_MIN_WAY_M", "HEALTH_SLIP_RATIO", "HEALTH_SPOT_STANDOFF_M", "HEALTH_SPOT_WATCH_M",
         "HEALTH_DRIVE_RECONNECT_S", "HEALTH_RECOVER_S", "HEALTH_HELP_DRIVE_WAIT_S", "HEALTH_HELPER_COAST_S",
         "HEALTH_CLOSE_MAX_M", "HEALTH_CLOSE_TARGET_M", "HEALTH_CLOSE_MAX_S", "HEALTH_CLOSE_SPEED",

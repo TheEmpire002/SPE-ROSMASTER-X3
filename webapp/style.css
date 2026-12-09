@@ -1725,7 +1725,6 @@ a.einst-knopf {
 .hb-verdict.ansprechbar .hb-verdict-level, .hb-verdict.unauffaellig .hb-verdict-level { color: var(--ok); }
 .hb-verdict.unbekannt .hb-verdict-level { color: var(--muted); }
 
-.hb-nudges { margin: 0; padding-left: 1.1rem; font-size: 0.9rem; }
 
 .hb-timeline { list-style: none; margin: 0; padding: 0; max-height: 22rem; overflow-y: auto; }
 .hb-timeline li {

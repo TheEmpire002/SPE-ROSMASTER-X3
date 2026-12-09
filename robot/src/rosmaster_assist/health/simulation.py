@@ -3,7 +3,7 @@
 Camera (pose simulation) and lidar (extra obstacles) see the same person at
 the same spot, depending on where the robot *really* stands. So the whole
 healthbot procedure can be played through at the desk: drive there, search,
-observe, nudge.
+observe, address.
 """
 
 from __future__ import annotations

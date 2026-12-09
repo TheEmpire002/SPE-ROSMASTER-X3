@@ -1607,7 +1607,7 @@ function b64bytes(b64) {
 // --- 1: hardware with callouts, the camera flies to each part --------------------
 (() => {
   let stage = null;
-  const HOME = { dist: 0.62, target: [0, 0, 0.1] };
+  const HOME = { dist: 0.78, target: [0, 0, 0.17] };
   const items = [...document.querySelectorAll('.slide[data-id="hardware"] .parts li')];
   const labels = items.map((li) => {
     const el = document.createElement("div");
@@ -2945,7 +2945,7 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
 
 // --- 11: healthbot: steps, checks and the camera with the pose overlay ------------
 (() => {
-  const order = ["anfahrt", "gesamtbild", "ansprechen", "anstupsen", "nachfrage", "hilfe"];
+  const order = ["anfahrt", "gesamtbild", "ansprechen", "nachfrage", "hilfe"];
   const alias = { hilfe_suchen: "hilfe", hinfuehren: "hilfe" };
   // the big alarm covers the slide, so it goes again after a while; the verdict stays
   const ALARM_SHOW_S = 10;
@@ -2959,7 +2959,6 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
     "Ich fahre jetzt zu der Person.",
     "Ich schaue mir die Person genau an.",
     "Hallo, hören Sie mich? Ist alles in Ordnung?",
-    "Ich stupse Sie jetzt ganz sanft an.",
     "Können Sie mir antworten? Sagen Sie einfach ja.",
     "Ich hole jetzt Hilfe. Bitte bleiben Sie ruhig liegen.",
   ];
@@ -2967,8 +2966,8 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   const PUPPET_CHECKS = [
     { titel: "Liegende Haltung", text: "liegt am Boden", ab: 2 },
     { titel: "Regungslosigkeit", text: "bewegt sich kaum", ab: 2 },
-    { titel: "Keine Antwort", text: "keine Reaktion auf Ansprache", ab: 5 },
-    { titel: "Lage am Boden", text: "liegt seit über einer Minute", ab: 5 },
+    { titel: "Keine Antwort", text: "keine Reaktion auf Ansprache", ab: 4 },
+    { titel: "Lage am Boden", text: "liegt seit über einer Minute", ab: 4 },
   ];
   const img = $("hb-img");
   const surface = canvas2d($("hb-cv"));

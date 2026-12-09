@@ -432,8 +432,9 @@ and differently. One remains:
   of the scan instead of its timestamp, preparing the points once per scan,
   counted interventions logged with debouncing.
 - One footprint (`ROBOT_*`) for drive guard and arc planning (`AVOID_*`).
-  The drive guard margin (4 cm) is deliberately below that of the planner
-  (5 cm): the safety layer is the inner limit. If it were stricter than the
+  The drive guard margin (8 cm since 09.12., before 4 cm) is deliberately
+  below that of the planner (10 cm, before 5 cm): the safety layer is the
+  inner limit. If it were stricter than the
   planner, it would choke off the planner's arcs.
 
 **Consequences.**
@@ -893,3 +894,33 @@ trip for every sentence would make it slow.
 
 **Re-evaluate when:** a local neural voice runs fast enough on the Pi 5, or
 the robot needs to talk freely (then streaming matters more than the cache).
+
+## E19 — Helper search as a short tour, scan memory against thin legs
+
+*09.12.2026*
+
+- *Search route:* the helper search points came from a fixed grid and were
+  driven in the order of straight-line distance, replayed each round, so
+  every search took exactly the same path. `search.search_points` now
+  orders the points by path length on the map (breadth-first search on a
+  0.2 m grid, `HEALTH_HELPER_PATH_STEP_M`): the nearest points, a
+  nearest-neighbour tour, then 2-opt. A room is finished before the robot
+  goes through the door to the next one; points it cannot reach are
+  dropped. With `HEALTH_RANDOM_ROUTE` the grid gets a random shift per
+  search and per round, so each round looks at other spots. The first
+  round starts where the check was started (someone reported from there),
+  later rounds are planned again from where the robot stands.
+- *Thin legs:* table and chair legs give the A1 one point or none per turn,
+  and with 4 cm margin the drive guard drove into them. The drive guard
+  keeps the lidar points of the last `GUARD_MEMORY_S` (0.4 s, about three
+  scans), moved along with the commands it let through; after
+  `GUARD_MEMORY_GAP_S` without a check (manual driving) the memory is
+  dropped. Margins: `GUARD_MARGIN_M` 0.08, `AVOID_MARGIN_M` 0.10.
+- *Rejected:* a separate memory map for obstacles (needs a reliable pose;
+  the dead reckoning drifts) and simply widening the margins further (the
+  robot would no longer fit through doors in the planner).
+- *Note:* `GUARD_MARGIN_M` is also on the settings page; a value stored on
+  the robot overrides the new default.
+- *Anstupsen removed:* nudging the person on the floor did not work
+  reliably and a robot pushing a person is hard to make safe. After the
+  question without an answer the robot now goes straight to getting help.

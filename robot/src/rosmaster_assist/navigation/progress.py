@@ -73,8 +73,8 @@ def _thin_out(points, at_most: int):
 
 def front_phantom(direction_deg: float):
     """A row of points just in front of the footprint in this direction
-    (robot frame), as wide as the robot: where it got stuck on something the
-    sensors do not see."""
+    (robot frame), as wide as the robot plus ``PROGRESS_PHANTOM_SIDE_M`` on
+    each side: where it got stuck on something the sensors do not see."""
     import numpy as np
 
     a = math.radians(direction_deg)
@@ -85,7 +85,8 @@ def front_phantom(direction_deg: float):
     margin = min(lengthwise / abs(c) if abs(c) > 1e-6 else math.inf,
                  lateral / abs(s) if abs(s) > 1e-6 else math.inf)
     d = margin + 0.03
-    shift = np.arange(-lateral, lateral + 1e-6, 0.03)
+    reach = lateral + config.PROGRESS_PHANTOM_SIDE_M
+    shift = np.arange(-reach, reach + 1e-6, 0.03)
     return np.column_stack((d * c - shift * s, d * s + shift * c))
 
 

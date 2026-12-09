@@ -560,18 +560,23 @@ const ROBOT_DIM = {
   wheelY: 0.105, // half the track
 };
 
-// dark navy body with petrol light, the siemens palette of the presentation
+// colours taken from the photos of our x3: green pcb plates, black frame,
+// brass standoffs, green mecanum rollers
 const COLORS = {
-  chassis: "#33384f",
-  chassisDark: "#20233a",
-  plate: "#15172b",
-  gold: "#c9a24e",
+  chassis: "#1c1e23",
+  chassisDark: "#111317",
+  plate: "#1f7a43",
+  plateTop: "#238a4c",
+  acrylic: "#0f1013",
+  brass: "#c9a24e",
   silver: "#b9bec7",
-  rubber: "#1b1d22",
-  pcb: "#1f7a43",
+  rubber: "#2e6b45",
+  rubberDark: "#24563a",
+  pcb: "#1f6a3e",
   hailo: "#2a4f8c",
-  lidar: "#24282f",
+  lidar: "#1a1c20",
   black: "#0e1013",
+  white: "#e8eaee",
   accent: [0.0, 1.0, 0.725],
   red: [1.0, 0.18, 0.2],
 };
@@ -580,12 +585,12 @@ function buildWheel(scene, handed) {
   const g = new Geometry();
   const r = ROBOT_DIM.wheelRadius;
   const w = ROBOT_DIM.wheelWidth;
-  // side plates and hub
-  g.cylinder("y", 0, w / 2 - 0.003, 0, r * 0.78, 0.005, 18, COLORS.silver);
-  g.cylinder("y", 0, -w / 2 + 0.003, 0, r * 0.78, 0.005, 18, COLORS.silver);
-  g.cylinder("y", 0, 0, 0, r * 0.35, w * 0.9, 12, COLORS.gold);
-  g.cylinder("y", 0, w / 2 + 0.002, 0, r * 0.18, 0.004, 10, COLORS.chassisDark);
-  // rollers at 45 degrees, the mecanum trick
+  // black side plates and hub
+  g.cylinder("y", 0, w / 2 - 0.003, 0, r * 0.8, 0.005, 18, COLORS.black, "#1a1c21");
+  g.cylinder("y", 0, -w / 2 + 0.003, 0, r * 0.8, 0.005, 18, COLORS.black, "#1a1c21");
+  g.cylinder("y", 0, 0, 0, r * 0.38, w * 0.9, 14, COLORS.black, "#22252b");
+  g.cylinder("y", 0, w / 2 + 0.002, 0, r * 0.16, 0.004, 10, COLORS.silver);
+  // green rollers at 45 degrees, the mecanum trick
   const n = 10;
   for (let i = 0; i < n; i++) {
     const a = (i / n) * Math.PI * 2;
@@ -593,80 +598,133 @@ function buildWheel(scene, handed) {
     const center = M4.translation(dx * r * 0.8, 0, dz * r * 0.8);
     const tilt = M4.rotation(dx, 0, dz, handed * Math.PI / 4);
     g.push(M4.multiply(center, tilt));
-    g.cylinder("y", 0, 0, 0, r * 0.17, w * 1.05, 8, COLORS.rubber, "#2b2e35");
+    g.cylinder("y", 0, 0, 0, r * 0.18, w * 1.05, 8, COLORS.rubber, COLORS.rubberDark);
     g.pop();
   }
   return new Node3D(scene.createMesh(g));
 }
 
+// thin tube through a list of points (cables, gooseneck)
+function tube(g, points, radius, color) {
+  for (let i = 0; i + 1 < points.length; i++) {
+    const [ax, ay, az] = points[i], [bx, by, bz] = points[i + 1];
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-6) continue;
+    // rotate the z axis onto the segment
+    const angle = Math.acos(Math.max(-1, Math.min(1, dz / len)));
+    const rot = Math.hypot(dx, dy) < 1e-9 ? M4.identity() : M4.rotation(-dy, dx, 0, angle);
+    g.push(M4.multiply(M4.translation((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2), rot));
+    g.cylinder("z", 0, 0, 0, radius, len + radius, 6, color);
+    g.pop();
+  }
+}
+
 // builds the robot; returns the node plus handles for animation
+// layout after the photos in media/bilder: three green plates, orbbec low at
+// the front, pi with the white c270 mount at the front, lidar on two tiers of
+// brass standoffs at the rear as the highest point, gooseneck mic on the right
 function buildRobot(scene) {
   const root = new Node3D();
   const body = new Geometry();
   const R = ROBOT_DIM;
 
-  // lower chassis with motor housings
-  body.box(0, 0, 0.052, 0.27, 0.15, 0.028, COLORS.chassis, 0, { top: "#3d4360" });
-  body.box(0.137, 0, 0.052, 0.006, 0.12, 0.02, COLORS.chassisDark);
-  body.box(-0.137, 0, 0.052, 0.006, 0.12, 0.02, COLORS.chassisDark);
+  // black chassis frame with the four motors
+  body.box(0, 0, 0.07, 0.25, 0.13, 0.04, COLORS.chassis, 0, { top: "#262931" });
   for (const sx of [1, -1]) {
     for (const sy of [1, -1]) {
-      body.cylinder("y", sx * R.wheelX, sy * 0.058, R.wheelRadius, 0.014, 0.06, 12, COLORS.gold, "#8a6d2c");
+      body.cylinder("y", sx * R.wheelX, sy * 0.062, R.wheelRadius, 0.016, 0.04, 12, COLORS.black, COLORS.silver);
     }
   }
-  // battery pack
-  body.box(-0.035, 0, 0.083, 0.12, 0.075, 0.034, "#20232a", 0, { top: "#2a2e36" });
-  body.box(-0.035, 0, 0.1002, 0.1, 0.012, 0.0005, [0.2, 0.9, 0.5], 0.4);
-  // raspberry pi 5 with active cooler and the hailo hat
-  body.box(0.07, 0, 0.074, 0.085, 0.056, 0.003, COLORS.pcb);
-  body.box(0.07, 0, 0.082, 0.04, 0.04, 0.012, COLORS.black);
-  body.cylinder("z", 0.07, 0, 0.0885, 0.016, 0.002, 18, "#30343c");
-  body.box(0.07, 0, 0.097, 0.065, 0.056, 0.003, COLORS.hailo);
-  body.box(0.07, 0.012, 0.1005, 0.022, 0.022, 0.004, "#101216");
-  body.box(0.095, -0.02, 0.1, 0.006, 0.006, 0.001, [0.3, 1, 0.4], 0.8);
-  // standoffs
-  for (const sx of [0.115, -0.115]) {
-    for (const sy of [0.065, -0.065]) body.cylinder("z", sx, sy, 0.1, 0.004, 0.06, 8, COLORS.gold);
+  // lipo pack under the chassis between the wheels
+  body.box(-0.03, 0, 0.04, 0.1, 0.07, 0.034, "#15171b", 0, { top: "#1d2025" });
+  body.box(-0.03, 0.0352, 0.042, 0.06, 0.0005, 0.016, "#f2d21b");
+  // rear bracket with the white bar
+  body.box(-0.128, 0, 0.07, 0.006, 0.1, 0.04, COLORS.plate);
+  body.cylinder("y", -0.133, 0, 0.075, 0.006, 0.08, 10, COLORS.white);
+
+  // lower green plate
+  body.box(0, 0, 0.1, 0.27, 0.2, 0.004, COLORS.plate, 0, { top: COLORS.plateTop });
+  body.box(0, 0.1005, 0.1, 0.25, 0.002, 0.003, COLORS.accent, 0.6);
+  body.box(0, -0.1005, 0.1, 0.25, 0.002, 0.003, COLORS.accent, 0.6);
+  // orbbec astra: long black bar low at the front, on the lower plate
+  body.box(0.115, 0, 0.122, 0.03, 0.165, 0.038, "#121418", 0, { front: "#0b0c0f" });
+  body.cylinder("x", 0.1305, 0.05, 0.124, 0.007, 0.002, 14, "#050506", [0.55, 0.15, 0.2], 0.5);
+  body.cylinder("x", 0.1305, 0.012, 0.124, 0.006, 0.002, 14, "#050506", [0.2, 0.4, 0.9], 0.6);
+  body.cylinder("x", 0.1305, -0.045, 0.124, 0.007, 0.002, 14, "#050506", "#1a1c22");
+  // cable bundle between the plates
+  body.box(-0.03, 0, 0.13, 0.15, 0.13, 0.05, "#101114");
+  // brass standoffs to the middle plate
+  for (const sx of [0.085, -0.115]) {
+    for (const sy of [0.075, -0.075]) body.cylinder("z", sx, sy, 0.13, 0.004, 0.06, 8, COLORS.brass);
   }
-  // top plate with glowing edges
-  body.box(0, 0, 0.132, 0.275, 0.17, 0.005, COLORS.plate, 0, { top: "#1c1f36" });
-  body.box(0, 0.0855, 0.132, 0.25, 0.002, 0.003, COLORS.accent, 0.9);
-  body.box(0, -0.0855, 0.132, 0.25, 0.002, 0.003, COLORS.accent, 0.9);
-  body.box(0, 0.0755, 0.047, 0.21, 0.002, 0.004, COLORS.accent, 0.6);
-  body.box(0, -0.0755, 0.047, 0.21, 0.002, 0.004, COLORS.accent, 0.6);
-  // orbbec depth camera at the front, 14 cm high
-  body.box(0.112, 0, 0.152, 0.028, 0.165, 0.032, "#121418", 0, { front: "#0b0c0f" });
-  body.box(0.105, 0, 0.137, 0.02, 0.03, 0.006, "#2a2d33");
-  body.cylinder("x", 0.1265, 0.05, 0.153, 0.007, 0.002, 14, "#050506", [0.55, 0.15, 0.2], 0.5);
-  body.cylinder("x", 0.1265, 0.012, 0.153, 0.006, 0.002, 14, "#050506", [0.2, 0.4, 0.9], 0.6);
-  body.cylinder("x", 0.1265, -0.045, 0.153, 0.007, 0.002, 14, "#050506", "#1a1c22");
-  // speaker
-  body.cylinder("z", -0.1, 0.05, 0.142, 0.02, 0.016, 18, "#202329", "#17191e");
-  for (let i = 0; i < 3; i++) body.cylinder("z", -0.1, 0.05, 0.1505 + i * 0.0001, 0.016 - i * 0.005, 0.0005, 18, "#32363e");
-  // servo bracket for the person camera
-  body.box(0.05, 0, 0.15, 0.02, 0.04, 0.03, "#007d7d");
-  body.box(0.05, 0, 0.178, 0.012, 0.004, 0.03, COLORS.silver);
+
+  // middle green plate, set back from the front
+  body.box(-0.02, 0, 0.162, 0.23, 0.17, 0.004, COLORS.plate, 0, { top: COLORS.plateTop });
+  body.box(-0.02, 0.0855, 0.162, 0.21, 0.002, 0.003, COLORS.accent, 0.6);
+  body.box(-0.02, -0.0855, 0.162, 0.21, 0.002, 0.003, COLORS.accent, 0.6);
+  // raspberry pi 5 with cooler and the hailo hat, at the front
+  body.box(0.045, 0, 0.168, 0.085, 0.056, 0.003, COLORS.pcb);
+  body.box(0.045, 0, 0.176, 0.04, 0.04, 0.012, COLORS.black);
+  body.box(0.045, 0, 0.19, 0.065, 0.056, 0.003, COLORS.hailo);
+  body.box(0.045, 0.012, 0.1935, 0.022, 0.022, 0.004, "#101216");
+  body.box(0.08, -0.024, 0.176, 0.016, 0.014, 0.012, COLORS.silver);
+  body.box(0.08, 0.004, 0.176, 0.016, 0.014, 0.012, COLORS.silver);
+  // white 3d printed mount with the tilt servo on top of the pi
+  body.box(0.045, 0, 0.222, 0.05, 0.056, 0.06, COLORS.white, 0, { top: "#f4f5f7" });
+  body.box(0.071, 0.012, 0.24, 0.004, 0.022, 0.03, "#15171b");
+
+  // round black speaker in the middle
+  body.cylinder("y", -0.012, 0.03, 0.205, 0.03, 0.04, 22, "#17191d", "#22252b");
+  for (let i = 0; i < 3; i++) body.cylinder("y", -0.012, 0.0505 + i * 0.0001, 0.205, 0.024 - i * 0.007, 0.0005, 18, "#2c3037");
+
+  // rear tower: expansion board, black acrylic plate, then the lidar
+  for (const sx of [-0.045, -0.135]) {
+    for (const sy of [0.04, -0.04]) {
+      body.cylinder("z", sx, sy, 0.209, 0.004, 0.09, 8, COLORS.brass);
+      body.cylinder("z", sx, sy, 0.292, 0.004, 0.072, 8, COLORS.brass);
+    }
+  }
+  body.box(-0.09, 0, 0.176, 0.09, 0.075, 0.003, "#1a1d22");
+  body.box(-0.08, 0.015, 0.186, 0.03, 0.03, 0.016, "#2a2e35");
+  body.box(-0.115, -0.02, 0.18, 0.016, 0.016, 0.008, COLORS.black);
+  body.box(-0.06, -0.03, 0.18, 0.004, 0.004, 0.003, [0.8, 0.3, 1.0], 1.0);
+  body.box(-0.12, 0.03, 0.18, 0.004, 0.004, 0.003, [0.3, 0.5, 1.0], 1.0);
+  body.box(-0.09, 0, 0.255, 0.11, 0.1, 0.004, COLORS.acrylic, 0, { top: "#17181c" });
+  body.box(-0.08, 0.01, 0.259, 0.03, 0.016, 0.003, COLORS.pcb);
+  body.box(-0.07, 0.01, 0.261, 0.003, 0.003, 0.002, [0.3, 1, 0.4], 1.0);
+
+  // gooseneck microphone on the right side toward the rear
+  tube(body, [[-0.06, -0.05, 0.2], [-0.07, -0.085, 0.22], [-0.075, -0.115, 0.26], [-0.07, -0.13, 0.3], [-0.06, -0.135, 0.33]], 0.0035, "#16181c");
+  body.cylinder("z", -0.06, -0.135, 0.345, 0.008, 0.032, 14, "#121417", "#1e2126");
+  body.cylinder("z", -0.06, -0.135, 0.328, 0.0085, 0.003, 14, [0.4, 0.4, 1.0], [0.4, 0.4, 1.0], 0.8);
+  // xt60 lead on the right
+  tube(body, [[-0.02, -0.07, 0.12], [-0.03, -0.12, 0.14], [-0.05, -0.15, 0.17]], 0.0025, "#c42a2a");
+  body.box(-0.05, -0.152, 0.175, 0.012, 0.016, 0.012, "#e6b82a");
+
   const bodyNode = root.add(new Node3D(scene.createMesh(body)));
   bodyNode.local = M4.identity();
 
-  // logitech c270, tilts with the servo
+  // logitech c270 on top of the white mount, tilts with the servo
   const camGeo = new Geometry();
-  camGeo.box(0, 0, 0, 0.026, 0.072, 0.03, "#15171b", 0, { front: "#0c0d10" });
+  camGeo.box(0, 0, 0, 0.026, 0.072, 0.03, "#2b2e33", 0, { front: "#15171b" });
   camGeo.cylinder("x", 0.0135, -0.012, 0, 0.0075, 0.002, 14, "#050506", [0.2, 0.3, 0.6], 0.6);
   camGeo.box(0.0135, 0.022, 0, 0.001, 0.003, 0.003, [0.2, 1, 0.4], 1.0);
   const camTilt = root.add(new Node3D(scene.createMesh(camGeo)));
 
-  // rplidar a1: fixed base, spinning head
+  // rplidar a1: base plate with the motor below, spinning head on top
   const lidarBase = new Geometry();
-  lidarBase.box(-0.035, 0, 0.142, 0.07, 0.07, 0.014, COLORS.lidar);
-  lidarBase.cylinder("z", -0.035, 0, 0.155, 0.034, 0.012, 24, "#30353d");
+  lidarBase.box(-0.09, 0, 0.331, 0.11, 0.075, 0.006, COLORS.lidar);
+  lidarBase.cylinder("z", -0.06, -0.025, 0.312, 0.014, 0.03, 16, COLORS.silver, "#8f949c");
+  lidarBase.cylinder("z", -0.09, 0, 0.337, 0.036, 0.006, 28, "#2a2e35");
   root.add(new Node3D(scene.createMesh(lidarBase)));
   const head = new Geometry();
-  head.cylinder("z", 0, 0, 0, 0.03, 0.024, 28, "#1c1f25", "#2a2e36");
-  head.box(0.028, 0, 0, 0.006, 0.02, 0.01, COLORS.red, 1.2);
-  head.box(-0.028, 0, 0, 0.004, 0.016, 0.008, "#111316");
+  head.cylinder("z", 0, 0, 0, 0.037, 0.028, 32, "#17191d", "#22252b");
+  head.cylinder("z", 0, 0, -0.008, 0.0375, 0.002, 32, "#2a2e35");
+  head.box(0.036, 0.012, 0.002, 0.004, 0.012, 0.012, COLORS.red, 1.2);
+  head.box(0.036, -0.014, 0.002, 0.004, 0.012, 0.012, "#050506");
   const lidarHead = root.add(new Node3D(scene.createMesh(head)));
-  const lidarPos = M4.translation(-0.035, 0, 0.173);
+  const lidarPos = M4.translation(-0.09, 0, 0.354);
 
   // wheels: front left, front right, rear left, rear right
   const wheels = [];
@@ -690,19 +748,19 @@ function buildRobot(scene) {
     lidarHead.local = M4.multiply(lidarPos, M4.rotation(0, 0, 1, state.lidarAngle));
     if (tiltDeg != null) state.tiltTarget = (tiltDeg * Math.PI) / 180;
     state.tilt += (state.tiltTarget - state.tilt) * Math.min(1, dt * 4);
-    camTilt.local = M4.multiply(M4.translation(0.05, 0, 0.2), M4.rotation(0, 1, 0, -state.tilt));
+    camTilt.local = M4.multiply(M4.translation(0.06, 0, 0.268), M4.rotation(0, 1, 0, -state.tilt));
   }
   animate(0);
 
   // anchor points for labels on the hardware slide
   const anchors = {
-    lidar: [-0.035, 0, 0.19],
-    depth: [0.126, 0.04, 0.16],
-    camera: [0.06, -0.03, 0.215],
-    pi: [0.09, 0.03, 0.1],
+    lidar: [-0.09, 0, 0.37],
+    depth: [0.13, 0.04, 0.13],
+    camera: [0.07, -0.03, 0.285],
+    pi: [0.06, 0.03, 0.19],
     wheel: [0.085, 0.125, 0.06],
-    battery: [-0.07, -0.04, 0.095],
-    speaker: [-0.1, 0.05, 0.152],
+    battery: [-0.03, -0.04, 0.045],
+    speaker: [-0.012, 0.05, 0.215],
   };
 
   return { node: root, animate, anchors };

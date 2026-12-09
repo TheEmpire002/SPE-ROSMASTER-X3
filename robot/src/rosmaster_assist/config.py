@@ -713,8 +713,17 @@ ROBOT_HALF_WIDTH_M = 0.125
 # Minimum clearance the robot's edge keeps when driving autonomously.
 # Must be smaller than AVOID_MARGIN_M (planner): the safety layer is the
 # inner limit. With equal values, every bit of noise in the scan would choke
-# planned arcs.
-GUARD_MARGIN_M = 0.04
+# planned arcs. was 0.04: latency, slip when braking and a leg missing from
+# a scan ate those 4 cm and it touched table and chair legs (09.12.)
+GUARD_MARGIN_M = 0.08
+
+# lidar points of the last this many seconds stay in the guard, moved along
+# with the commands it let through: a thin leg gives the a1 one point or none
+# per turn. about three scans; a person walking by leaves a short trail
+GUARD_MEMORY_S = 0.4
+# no check for this long (s): the robot may have moved without the guard
+# (manual driving), the remembered points are dropped
+GUARD_MEMORY_GAP_S = 0.3
 
 # On the X3 ~0.22 s pass from command to effect (sensor check 28.10.); plus
 # the age of the scan. During that time it keeps driving without braking.
@@ -832,6 +841,10 @@ PROGRESS_SHARE = 0.3
 # An imaginary obstacle is placed where it got stuck, so that it does not
 # drive right back into it. It stays for this long (s).
 PROGRESS_PHANTOM_S = 30.0
+# The imaginary obstacle reaches this far (m) beyond the robot's width on
+# each side: what it pushed against is often wider than the robot, and with
+# only the robot's width the next try hits the same thing a little further over
+PROGRESS_PHANTOM_SIDE_M = 0.10
 # After this long without a new recovery, the attempts are counted afresh
 # when mapping (when driving randomly, EXPLORE_FREE_RESET_S takes care of
 # this).
@@ -1144,7 +1157,7 @@ AVOID_HALF_WIDTH_M = ROBOT_HALF_WIDTH_M
 # (larger than GUARD_MARGIN_M, see there).
 AVOID_HORIZON_S = 1.2
 AVOID_STEP_S = 0.1
-AVOID_MARGIN_M = 0.05
+AVOID_MARGIN_M = 0.10
 # Candidates: turn rates (rad/s) and sideways velocities (m/s).
 AVOID_OMEGAS = (-0.6, -0.45, -0.3, -0.15, 0.0, 0.15, 0.3, 0.45, 0.6)
 AVOID_VYS = (-0.08, 0.0, 0.08)
@@ -1994,7 +2007,7 @@ VOICE_CLOUD_PHRASEBOOK_MAX = 500
 # start while online, so the important ones work offline from the first time
 VOICE_CLOUD_PRELOAD = (
     "SPEECH_WAKE_REPLY", "HEALTH_QUESTION", "HEALTH_QUESTION_HELP", "HEALTH_ANNOUNCE_HELP",
-    "HEALTH_ANNOUNCE_OK", "HEALTH_NUDGE_ANNOUNCE", "HEALTH_NUDGE_CALL",
+    "HEALTH_ANNOUNCE_OK",
 )
 # pause (s) between two sentences of the warm-up, to leave the line to live ones
 VOICE_CLOUD_PRELOAD_GAP_S = 0.5
@@ -2203,29 +2216,16 @@ SPEECH_PAUSE_CHECK_S = 0.5
 # --- Health check / healthbot (health/) ---------------------------------------
 #
 # The robot drives to a person who is probably unwell, takes stock (posture,
-# movement, answer, position on the floor), nudges them and gets help if
-# there is no reaction. Page: /healthbot.
+# movement, answer, position on the floor), addresses them and gets help if
+# there is no reaction. It never touches the person: nudging was removed on
+# 09.12. (docs/decisions.md E19). Page: /healthbot.
 
 # Main switch. Off: health_check is rejected.
 HEALTH_ACTIVE = True
 
-# Nudging with real contact. Off: the step is skipped and the verdict comes
-# from observing and talking alone.
-HEALTH_NUDGE_ACTIVE = True
-# speed when nudging (m/s): slow, so the contact is only a tap, but above
-# HEALTH_APPROACH_MIN_SPEED -- at 0.05 the wheels crept and stalled and the
-# stall counted as contact although nobody was touched (third robot test)
-HEALTH_NUDGE_SPEED = 0.09
-# At most this far (m) beyond the measured lidar distance. It never drives
-# further, even if it feels no resistance.
-HEALTH_NUDGE_DEPTH_M = 0.10
-# How often it nudges, backing off right after each one.
-HEALTH_NUDGE_COUNT = 2
-# Distance (m) back after each nudge.
-HEALTH_NUDGE_BACK_M = 0.08
-# Distance (m) back when no nudge helped or it could not get close, before
-# it turns to look for a helper: pressed against a leg it had no room to
-# turn and got stuck (fourth robot test 24.11.)
+# Distance (m) back when the wheels spin against the person while closing
+# in, and before it turns to look for a helper: pressed against a leg it had
+# no room to turn and got stuck (fourth robot test 24.11.)
 HEALTH_HELP_BACK_M = 0.3
 # Wheels slipping: they turn, but the lidar does not see the scene ahead come
 # closer. Blocked when the wheels gained at least HEALTH_SLIP_MIN_WAY_M within
@@ -2241,27 +2241,8 @@ HEALTH_SLIP_HALF_DEG = 30.0
 HEALTH_SLIP_MAX_RANGE_M = 6.0
 HEALTH_SLIP_MIN_POINTS = 8
 HEALTH_SLIP_MAX_TURN_DEG = 10.0
-# Margin for the drive guard while nudging. 0 means contact is allowed --
-# otherwise it would stop 4 cm short of the person as intended. Speed,
-# distance and the dead man's switch still limit it (docs/decisions.md).
-HEALTH_NUDGE_MARGIN_M = 0.0
-# contact: driving at full nudge speed while odometry gains less than
-# HEALTH_NUDGE_STALL_M (m) within HEALTH_NUDGE_CONTACT_S (s) -- the person
-# pushes back. the gain over a window, not the momentary speed: the encoder
-# speed jitters near standstill
-HEALTH_NUDGE_CONTACT_S = 0.5
-HEALTH_NUDGE_STALL_M = 0.01
-# Below this measured speed (m/s) it stands still (for contact detection).
-HEALTH_NUDGE_STILL_MS = 0.01
-# A nudge lasts at most this long (s), then back.
-HEALTH_NUDGE_MAX_S = 6.0
-# Distance (m) from which it nudges: the approach drives closer first.
-HEALTH_NUDGE_START_M = 0.30
-# Speed (m/s) when closing in to nudging distance and when backing off:
-# slow, so the drive guard can stop safely in front of the person.
-HEALTH_APPROACH_SPEED = 0.18
-# closing in it slows down within this distance (m) of the nudge start, but
-# never below the minimum (m/s): the motors do not start at very small values
+# closing in it slows down within this distance (m) of its goal, but never
+# below the minimum (m/s): the motors do not start at very small values
 HEALTH_APPROACH_SLOWDOWN_M = 0.6
 HEALTH_APPROACH_MIN_SPEED = 0.07
 # speed (m/s) of the healthbot's own drives (to the spot, viewpoints, home,
@@ -2281,19 +2262,6 @@ HEALTH_QUIET_SETTLE_S = 0.4
 # Highest turn rate (rad/s) for turning towards the person while closing in.
 # Small, so the robot does not sweep sideways past them.
 HEALTH_APPROACH_OMEGA_MAX = 0.3
-# If the drive guard stops at most this much (m) beyond nudging distance,
-# that is enough for nudging: the person is within reach anyway.
-HEALTH_APPROACH_ENOUGH_M = 0.1
-# Closing in ends after this long (s) or this far (m) without reaching the
-# person. A lying person is below the lidar plane, so only the drive guard or
-# the wheels stopping at the body end it; 15 s were too short on the robot.
-HEALTH_APPROACH_MAX_S = 40.0
-HEALTH_APPROACH_MAX_M = 4.0
-# a missing or stale scan while closing in: it goes on with the last
-# distance minus the way driven since, for at most this long (s); without
-# any distance it stands and waits that long (robot test: one missing scan
-# ended the approach 0.7 m before the person, nobody was nudged)
-HEALTH_APPROACH_BLIND_S = 3.0
 
 # Approach: within this distance (m) of the goal it counts as arrived.
 # Generous, because the reported spot is only approximate and the person
@@ -2404,12 +2372,6 @@ HEALTH_VIEWPOINT_CLEARANCE_M = 0.3
 # before speaking it turns until the face is centred, so the camera (tilt
 # servo for the height) looks the person in the eye; at most this long (s)
 HEALTH_FACE_S = 4.0
-# nudge at the legs (knee and ankle keypoints) instead of the middle of
-# the body; without visible legs it falls back to the middle
-HEALTH_NUDGE_AT_LEGS = True
-# half width (degrees) of the lidar window around the legs: narrow, so the
-# distance is measured to the legs and not to the nearest body part
-HEALTH_LEG_HALF_DEG = 6.0
 
 # Wait this long (s) for an answer after asking.
 HEALTH_ANSWER_S = 7.0
@@ -2418,9 +2380,6 @@ HEALTH_QUESTION = "Hallo, hören Sie mich? Geht es Ihnen gut?"
 HEALTH_QUESTION_HELP = "Brauchst du Hilfe?"
 HEALTH_ANNOUNCE_HELP = "Achtung! Hier liegt eine Person und reagiert nicht. Ich hole Hilfe."
 HEALTH_ANNOUNCE_OK = "Gut, dass es dir gut geht. Ich fahre zurück."
-# said before closing in to nudge, and before each nudge
-HEALTH_NUDGE_ANNOUNCE = "Ich komme jetzt zu Ihnen und stupse Sie an."
-HEALTH_NUDGE_CALL = "Hallo! Hören Sie mich?"
 # Words that count as an answer (German speech). "ja"/"hilfe" means: get help.
 HEALTH_WORDS_HELP = ("ja", "hilfe", "hilf mir")
 HEALTH_WORDS_NO = ("nein", "alles gut", "geht schon")
@@ -2491,6 +2450,10 @@ HEALTH_HELPER_POINT_SPACING_M = 5.0
 HEALTH_HELPER_POINT_CLEARANCE_M = 1.0
 HEALTH_HELPER_POINT_MIN_CLEARANCE_M = 0.6
 HEALTH_HELPER_POINTS_MAX = 12
+# path lengths between search points are counted on a grid of this size (m):
+# the tour goes around walls, not through them; coarse enough to stay fast on
+# the pi, fine enough for a doorway
+HEALTH_HELPER_PATH_STEP_M = 0.2
 # at each search point it turns this long (s), about one round
 HEALTH_HELPER_LOOK_S = 14.0
 # it drives up to this distance (m) to a helper before talking to them

@@ -13,22 +13,21 @@ Cases:
 * detection: tracking the same person, lying lengthwise to the camera
   (hips above shoulders, shortened torso), majority over frames, motion
   threshold scaled with the body size, watch tolerating short misses;
-* lies motionless, does not answer -> nudge twice, no reaction -> alarm,
-  announcement, home, music; never deeper than ``HEALTH_NUDGE_DEPTH_M``
-  into the person;
+* lies motionless, does not answer -> alarm, announcement, home, music;
+  never touches the person;
 * answers "ja", to the follow-up "nein alles gut" -> responsive, home;
-* moves, does not answer -> nudge -> reaction -> "hilfe" -> alarm;
+* moves on the floor, does not answer -> alarm; answers "ja", then "hilfe"
+  to the follow-up -> alarm;
 * no person -> warning, home, no music;
-* nudging switched off -> alarm without a nudge;
-* person stands and does not answer -> unremarkable, no nudge;
+* person stands and does not answer -> unremarkable, no alarm;
 * cancel in the middle -> stops, homing cancelled;
 * watch: lying person detected on its own -> check starts;
 * person lies below the lidar plane, only the drive guard (depth, memory)
-  sees them -> still approaches and nudges (test log);
+  sees them -> still checked, help fetched (test log);
 * on_finished: called once per outcome with a complete JSON record; a
   failing on_finished does not break the healthbot;
 * someone upright next to the person on the floor: the lying one is
-  checked and nudged;
+  checked;
 * hidden from the arrival point: found from a viewpoint around the spot;
 * answers to "geht es ihnen gut?": well -> responsive, unwell -> alarm;
 * drive lost for a moment: pauses and goes on; for too long: cancelled;
@@ -36,7 +35,6 @@ Cases:
   the person; a helper who does not follow is called again, then it goes
   alone; a sentence that did not come out is said again;
 * search.py: viewpoints, search points on a map, someone behind the robot;
-* the lidar drops out for moments while closing in: it still nudges;
 * someone upright-looking where the person lies is never the helper.
 """
 
@@ -509,7 +507,7 @@ def sign_state(hb, name: str) -> str:
 _RECORD_KEYS = (
     "kind", "started_at", "ended_at", "duration_s", "source", "target", "outcome", "state", "verdict",
     "reason", "alarm", "timeline", "checks", "assessment", "thresholds", "answers_heard",
-    "follow_up_interpretation", "nudges", "nudge_active", "spoken", "music", "person_last",
+    "follow_up_interpretation", "spoken", "music", "person_last",
     "wellbeing_interpretation", "posture", "viewpoints", "helper",
 )
 
@@ -723,15 +721,9 @@ async def case_motionless() -> None:
     check("alarm set", s["alarm"])
     check("emergency alert", "emergency" in a.levels(), str(a.levels()))
     check("verdict notfall", (s["urteil"] or {}).get("stufe") == "notfall", str(s["urteil"]))
-    check("nudged twice", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
-    check("nudges end at the person or the distance limit",
-          all(st["grund"] in ("Kontakt", pr.GUARD_HOLDS, "Weggrenze") for st in s["stupser"]),
-          str(s["stupser"]))
-    check("no reaction noticed", not any(st["reaktion"] for st in s["stupser"]))
-    limit = config.ROBOT_FRONT_M - config.HEALTH_NUDGE_DEPTH_M - 0.01
-    check("never deeper than the nudge depth into the person", a.watchdog.smallest_air >= limit,
-          f"{a.watchdog.smallest_air:.3f} < {limit:.3f}")
-    check("got close at all", a.watchdog.smallest_air <= config.ROBOT_FRONT_M + 0.02,
+    # nudging was removed, the status fields stay for the web app
+    check("status keeps the old nudge fields empty", s["stupser"] == [] and s["stupsen_aktiv"] is False)
+    check("never touched the person", a.watchdog.smallest_air > config.ROBOT_FRONT_M,
           f"{a.watchdog.smallest_air:.3f}")
     check("four signs checked", all(c["zustand"] != am.UNKNOWN for c in s["checks"]), str(s["checks"]))
     check("all four flagged", all(c["zustand"] == am.FLAGGED for c in s["checks"]),
@@ -750,7 +742,7 @@ async def case_motionless() -> None:
     order = [e["zustand"] for e in s["timeline"]]
     check("procedure in the right order",
           [z for i, z in enumerate(order) if i == 0 or order[i - 1] != z]
-          == [pr.APPROACH, pr.OVERVIEW, pr.ADDRESS, pr.NUDGE, pr.HELP], str(order))
+          == [pr.APPROACH, pr.OVERVIEW, pr.ADDRESS, pr.HELP], str(order))
     r = check_record(a, "alarm")
     if r:
         check("record alarm and reason", r["alarm"] and bool(r["reason"]), str(r["reason"]))
@@ -758,13 +750,12 @@ async def case_motionless() -> None:
               and r["target"] == {"x": sim.STANDARD_LOCATION[0], "y": sim.STANDARD_LOCATION[1]}, str(r["target"]))
         check("record lying threshold", r["assessment"]["liegend"]["threshold"] == config.HEALTH_LYING_DEG
               and r["assessment"]["liegend"]["flagged"], str(r["assessment"]["liegend"]))
-        check("record nudges", len(r["nudges"]) == config.HEALTH_NUDGE_COUNT, str(r["nudges"]))
-        check("record thresholds", r["thresholds"].get("HEALTH_NUDGE_DEPTH_M") == config.HEALTH_NUDGE_DEPTH_M,
-              str(r["thresholds"]))
+        check("record thresholds", r["thresholds"].get("HEALTH_LYING_DEG") == config.HEALTH_LYING_DEG
+              and not any(k.startswith("HEALTH_NUDGE") for k in r["thresholds"]), str(r["thresholds"]))
         check("record music played", r["music"]["played"] is True, str(r["music"]))
         check("record spoken includes the question", any(x["text"] == config.HEALTH_QUESTION for x in r["spoken"]))
         check("record answers per phase",
-              [x["phase"] for x in r["answers_heard"]] == ["question", "nudge_1", "nudge_2"],
+              [x["phase"] for x in r["answers_heard"]] == ["question"],
               str(r["answers_heard"]))
 
 
@@ -895,7 +886,6 @@ async def case_responsive() -> None:
     s = a.hb.status()
     check("state ansprechbar", s["zustand"] == pr.RESPONSIVE, s["zustand"] + " / " + s["schritt"])
     check("answer ok", sign_state(a.hb, "antwort") == am.OK)
-    check("not nudged", not s["stupser"])
     check("no alarm", not s["alarm"] and "emergency" not in a.levels())
     check("asked again", config.HEALTH_QUESTION_HELP in a.voice.said)
     check("no music", not a.mukke.played)
@@ -915,18 +905,27 @@ async def case_responsive() -> None:
 
 
 async def case_moving() -> None:
-    print("Moves, answers only after the nudge")
-    a = Setup("liegend", moving=True, answers={config.HEALTH_QUESTION_HELP: ["hilfe"]})
+    print("Moves on the floor, does not answer: gets help")
+    a = Setup("liegend", moving=True)
     a.hb.start(*sim.STANDARD_LOCATION)
     await a.until_done()
     s = a.hb.status()
     check("movement detected", sign_state(a.hb, "regungslos") == am.OK)
-    check("nudged once, reaction", len(s["stupser"]) == 1 and s["stupser"][0]["reaktion"], str(s["stupser"]))
-    check("asked again", config.HEALTH_QUESTION_HELP in a.voice.said)
+    check("no follow-up without an answer", config.HEALTH_QUESTION_HELP not in a.voice.said, str(a.voice.said))
+    check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
+    check("music played", len(a.mukke.played) == 1)
+    check_record(a, "alarm")
+
+    print("Moves on the floor, answers, then asks for help")
+    b = Setup("liegend", moving=True,
+              answers={config.HEALTH_QUESTION: ["ja"], config.HEALTH_QUESTION_HELP: ["hilfe"]})
+    b.hb.start(*sim.STANDARD_LOCATION)
+    await b.until_done()
+    s = b.hb.status()
+    check("asked again", config.HEALTH_QUESTION_HELP in b.voice.said)
     check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
     check("reason: asks for help", (s["urteil"] or {}).get("text") == "bittet um Hilfe", str(s["urteil"]))
-    check("music played", len(a.mukke.played) == 1)
-    r = check_record(a, "alarm")
+    r = check_record(b, "alarm")
     if r:
         check("record reason bittet um Hilfe", r["reason"] == "bittet um Hilfe", str(r["reason"]))
         check("record interpretation hilfe", r["follow_up_interpretation"] == "hilfe")
@@ -948,26 +947,6 @@ async def case_no_person() -> None:
         check("record without target", r["target"] is None)
 
 
-async def case_without_nudging() -> None:
-    print("Nudging switched off")
-    old = config.HEALTH_NUDGE_ACTIVE
-    config.HEALTH_NUDGE_ACTIVE = False
-    try:
-        a = Setup("liegend")
-        a.hb.start(*sim.STANDARD_LOCATION)
-        await a.until_done()
-        s = a.hb.status()
-        check("state hilfe", s["zustand"] == pr.HELP, s["zustand"])
-        check("no nudge", not s["stupser"])
-        check("status reports it", s["stupsen_aktiv"] is False)
-        check("did not drive close", a.watchdog.smallest_air > 0.5, f"{a.watchdog.smallest_air:.2f}")
-        r = check_record(a, "alarm")
-        if r:
-            check("record nudge_active false", r["nudge_active"] is False)
-    finally:
-        config.HEALTH_NUDGE_ACTIVE = old
-
-
 async def case_standing() -> None:
     print("Stands and does not answer")
     a = Setup("stehend")
@@ -977,7 +956,6 @@ async def case_standing() -> None:
     check("state unauffaellig", s["zustand"] == pr.UNREMARKABLE, s["zustand"] + " / " + s["schritt"])
     check("lying ok", sign_state(a.hb, "liegend") == am.OK)
     check("floor ok", sign_state(a.hb, "boden") == am.OK, str(s["checks"][3]))
-    check("no nudge", not s["stupser"])
     check("no alarm", not s["alarm"])
     check_record(a, "ok")
 
@@ -1035,23 +1013,15 @@ async def case_end_alarm() -> None:
 
 
 async def case_below_lidar() -> None:
-    print("Lies below the lidar plane, only the drive guard sees them")
+    print("Lies below the lidar plane: still checked, help fetched")
     a = Setup("liegend", lidar_sees=False)
     check("starts", a.hb.start(*sim.STANDARD_LOCATION) is None)
     await a.until_done(90.0)
     s = a.hb.status()
     texts = " | ".join(e["text"] for e in s["timeline"])
-    check("did not fail at approaching", "nicht nah genug" not in texts, texts)
-    check("nudged twice", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
-    check("nudges report the drive guard as the end",
-          all(st["grund"] == pr.GUARD_HOLDS for st in s["stupser"]), str(s["stupser"]))
-    check("got close", a.watchdog.smallest_air <= config.ROBOT_FRONT_M + 0.02, f"{a.watchdog.smallest_air:.3f}")
-    limit = config.ROBOT_FRONT_M - config.HEALTH_NUDGE_DEPTH_M - 0.01
-    check("never deeper than the nudge depth into the person", a.watchdog.smallest_air >= limit,
-          f"{a.watchdog.smallest_air:.3f} < {limit:.3f}")
-    check("nudge distance limited although the lidar sees lots of air",
-          all(st["weg_m"] <= config.HEALTH_NUDGE_DEPTH_M + 0.12 for st in s["stupser"]), str(s["stupser"]))
-    check("timeline names the drive guard", "Fahrschutz" in texts, texts)
+    check("found the person", "keine Person gefunden" not in texts, texts)
+    check("never touched the person", a.watchdog.smallest_air > config.ROBOT_FRONT_M,
+          f"{a.watchdog.smallest_air:.3f}")
     check("state hilfe", s["zustand"] == pr.HELP, s["zustand"])
     check_record(a, "alarm")
 
@@ -1160,14 +1130,10 @@ async def case_map_frame() -> None:
     check("target frame karte", (s["ziel"] or {}).get("rahmen") == "karte", str(s["ziel"]))
     steps = [e["text"] for e in s["timeline"]]
     check("looks into the face", "schaut der Person ins Gesicht" in steps, str(steps))
-    check("aims at the legs", "zielt auf die Beine" in steps, str(steps))
     check("tilt held still while observing", seen["still"])
     check("tilt follows the person", seen["tracked"])
     check("tilt released at the end", not a.hb.camera_still and a.hb.tracked_person is None)
-    check("nudged", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
-    check("never deeper than the nudge depth into the person",
-          a.watchdog.smallest_air >= config.ROBOT_FRONT_M - config.HEALTH_NUDGE_DEPTH_M - 0.01,
-          f"{a.watchdog.smallest_air:.3f}")
+    check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
     r = check_record(a, "alarm")
     if r:
         check("record target frame", r["target_frame"] == "karte", str(r.get("target_frame")))
@@ -1181,7 +1147,6 @@ async def case_map_outside_area() -> None:
     await a.until_done()
     s = a.hb.status()
     check("state keine_person", s["zustand"] == pr.NO_PERSON, s["zustand"] + " / " + s["schritt"])
-    check("not nudged", not s["stupser"], str(s["stupser"]))
     goals = a.homing.map_goals
     check("searched the area by map, then home",
           goals[0] == point and goals[-1] == (0.0, 0.0) and len(goals) == 2 + config.HEALTH_VIEWPOINT_MAX,
@@ -1225,6 +1190,31 @@ class FakeMap:
 
     def distance_at(self, x: float, y: float) -> float:
         return 1.0
+
+
+class TwoRooms:
+    """12 x 8 m, cells of 0.05 m; a wall at x = 6 m, with a door at the top (y > 6.8) unless closed."""
+
+    origin = (0.0, 0.0)
+    resolution = 0.05
+    width, height = 240, 160
+
+    def __init__(self, door: bool = True) -> None:
+        xs = (np.arange(self.width) + 0.5) * self.resolution
+        ys = (np.arange(self.height) + 0.5) * self.resolution
+        X, Y = np.meshgrid(xs, ys)
+        wall = np.abs(X - 6.0) < 0.1
+        self.occupied = wall & (Y < 6.8) if door else wall
+        self.occupied |= (X < 0.1) | (X > 11.9) | (Y < 0.1) | (Y > 7.9)
+        self.free = ~self.occupied
+        self.unknown = np.zeros_like(self.free)
+
+    def world(self, ix, iy):
+        return ((np.asarray(ix) + 0.5) * self.resolution, (np.asarray(iy) + 0.5) * self.resolution)
+
+    def is_free(self, x: float, y: float) -> bool:
+        ix, iy = int(x // self.resolution), int(y // self.resolution)
+        return 0 <= ix < self.width and 0 <= iy < self.height and bool(self.free[iy, ix])
 
 
 class WideMap:
@@ -1291,6 +1281,22 @@ def test_search() -> None:
     check("search points in the middle of their cell, away from the wall",
           all(p[0] >= 1.8 for p in pts), str(pts))
     check("search points limited", len(search.search_points(FakeMap(), (0.0, 0.0), 1.0, 0.3, 3)) == 3)
+    # two rooms joined by a door at the top: one room is searched before the
+    # other, the order follows the path through the door, not straight lines
+    pts = search.search_points(TwoRooms(), (5.0, 1.0), 3.0, 0.6, 12)
+    sides = [p[0] < 6.0 for p in pts]
+    check("search: one room after the other", len(pts) >= 6 and sides[0]
+          and sides == sorted(sides, reverse=True) and not all(sides), str(pts))
+    shifted = search.search_points(TwoRooms(), (5.0, 1.0), 3.0, 0.6, 12, offset=(0.5, 0.3))
+    check("search: a shifted grid gives other spots", bool(shifted) and set(shifted) != set(pts), str(shifted))
+    check("search: shifted points not side by side",
+          all(math.dist(p, q) >= 1.5 for i, p in enumerate(shifted) for q in shifted[i + 1:]), str(shifted))
+    pts = search.search_points(TwoRooms(), (5.0, 1.0), 3.0, 0.6, 12, first=(10.0, 2.0))
+    check("search: where the check started comes first", pts and pts[0] == (10.0, 2.0), str(pts[:2]))
+    pts = search.search_points(TwoRooms(), (5.0, 1.0), 3.0, 0.6, 12, first=(5.2, 1.0))
+    check("search: a first point right here is skipped", pts and pts[0] != (5.2, 1.0), str(pts[:2]))
+    pts = search.search_points(TwoRooms(door=False), (5.0, 1.0), 3.0, 0.6, 12)
+    check("search: rooms it cannot reach are left out", pts and all(p[0] < 6.0 for p in pts), str(pts))
     check("no map, no search points", search.search_points(None, (0.0, 0.0), 1.0, 0.3, 5) == [])
     behind = [(-0.7, 0.0), (-0.7, 0.05), (-0.7, -0.05)]
     check("someone behind", search.someone_behind(behind, 1.6, 30.0))
@@ -1362,7 +1368,6 @@ async def case_lying_preferred() -> None:
     s = a.hb.status()
     check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
     check("lying flagged", sign_state(a.hb, "liegend") == am.FLAGGED)
-    check("nudged the lying one", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
     check("drove at the healthbot speed", a.homing.speeds and a.homing.speeds[0] == config.HEALTH_DRIVE_SPEED,
           str(a.homing.speeds))
     check_record(a, "alarm")
@@ -1380,7 +1385,6 @@ async def case_hidden() -> None:
     names = [g[2] for g in a.homing.goals]
     check("drove to a viewpoint", "Blickpunkt" in names, str(names))
     check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
-    check("nudged", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
     r = check_record(a, "alarm")
     if r:
         check("record viewpoints", len(r["viewpoints"]) >= 1 and r["viewpoints"][0]["erreicht"], str(r["viewpoints"]))
@@ -1404,7 +1408,6 @@ async def case_wellbeing() -> None:
     await b.until_done(90.0)
     s = b.hb.status()
     check("unwell: state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
-    check("unwell: not nudged", not s["stupser"], str(s["stupser"]))
     check("unwell: no follow-up question", config.HEALTH_QUESTION_HELP not in b.voice.said)
     check("unwell: reason", (s["urteil"] or {}).get("text") == "sagt, dass es ihr nicht gut geht", str(s["urteil"]))
     r = check_record(b, "alarm")
@@ -1638,34 +1641,8 @@ async def case_ghost_helper() -> None:
             setattr(config, n, v)
 
 
-async def case_nudge_motor_min() -> None:
-    print("Wheels do not turn below the motor minimum: the nudge still reaches the person")
-    a = Setup("liegend")
-    a.world.motor_min = config.HEALTH_APPROACH_MIN_SPEED
-    a.hb.start(*sim.STANDARD_LOCATION)
-    await a.until_done()
-    s = a.hb.status()
-    check("nudged twice", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
-    check("nudge speed above the motor minimum", config.HEALTH_NUDGE_SPEED >= config.HEALTH_APPROACH_MIN_SPEED)
-    check("no contact without touching", all(st["grund"] != "Kontakt" for st in s["stupser"]), str(s["stupser"]))
-    check("touched the person", a.watchdog.smallest_air <= config.ROBOT_FRONT_M + 0.02,
-          f"{a.watchdog.smallest_air:.3f}")
-    print("Wheels blocked by the person: contact")
-    b = Setup("liegend")
-    # the wheels stop turning once the robot touches the person, the guard lets it push
-    b.world.motor_min = 0.0
-    real_speed = b.world.speed
-    w = b.world
-    w.speed = lambda: (0.0 if min(math.hypot(cx - w.x, cy - w.y) - r for cx, cy, r in w.circles)
-                       <= config.ROBOT_FRONT_M + 0.03 else real_speed())
-    b.hb.start(*sim.STANDARD_LOCATION)
-    await b.until_done()
-    s = b.hb.status()
-    check("contact felt", any(st["grund"] == "Kontakt" for st in s["stupser"]), str(s["stupser"]))
-
-
 async def case_wheels_slip() -> None:
-    print("Pushes against the person and the wheels spin: stops, nudges with contact, backs off")
+    print("Pushes against the person and the wheels spin: stops, backs off, gets help")
     # neither lidar nor drive guard see the person: only the slip tells
     a = Setup("liegend", lidar_sees=False)
     w = a.world
@@ -1678,9 +1655,7 @@ async def case_wheels_slip() -> None:
     check("noticed the wheels spinning", "Räder drehen durch" in texts, texts)
     check("did not push on for metres", math.hypot(w.odo_dx, w.odo_dy) < 0.6,
           f"{math.hypot(w.odo_dx, w.odo_dy):.2f} m")
-    check("nudged twice", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
-    check("nudges end with contact", all(st["grund"] == "Kontakt" for st in s["stupser"]), str(s["stupser"]))
-    check("backed off before getting help", f"setzt {config.HEALTH_HELP_BACK_M:.1f} m zurück" in texts, texts)
+    check("backed off", f"setzt {config.HEALTH_HELP_BACK_M:.1f} m zurück" in texts, texts)
     check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
 
 
@@ -1711,7 +1686,7 @@ async def case_spot_standoff() -> None:
     s = a.hb.status()
     check("stopped for the person in sight", bool(spots) and spots[0][0] == "liegende Person in Sicht", str(spots))
     check("well before the spot", bool(spots) and spots[0][1] > config.HEALTH_SPOT_STANDOFF_M, str(spots))
-    check("then nudged", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
+    check("then checked", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
 
     print("Drive to the reported spot ends short of it when nobody is in sight")
     b = Setup("liegend")
@@ -1724,7 +1699,7 @@ async def case_spot_standoff() -> None:
     check("stopped short of the spot", bool(spots) and spots[0][0] == "kurz vor der Stelle", str(spots))
     check("about the standoff away", bool(spots) and config.HEALTH_SPOT_STANDOFF_M - 0.25 <= spots[0][1]
           <= config.HEALTH_SPOT_STANDOFF_M + 0.05, str(spots))
-    check("found the person after all", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
+    check("found the person after all", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
 
 
 def _helper_search(extras, glide_s: float = 6.0) -> "Setup":
@@ -1793,20 +1768,6 @@ async def case_helper_on_the_way() -> None:
             setattr(config, n, v)
 
 
-async def case_lidar_gaps() -> None:
-    print("Lidar drops out for moments while closing in: still nudges")
-    a = Setup("liegend")
-    # a quarter second without scans every 0.75 s while nudging
-    a.lidar.gap = lambda: a.hb._state == pr.NUDGE and int(time.monotonic() * 4) % 3 == 0
-    a.hb.start(*sim.STANDARD_LOCATION)
-    await a.until_done()
-    s = a.hb.status()
-    check("nudged twice", len(s["stupser"]) == config.HEALTH_NUDGE_COUNT, str(s["stupser"]))
-    check("never gave up for a missing distance",
-          not any("kein Lidar-Abstand" in e["text"] for e in s["timeline"]),
-          str([e["text"] for e in s["timeline"]]))
-
-
 async def run_all() -> None:
     await case_without_camera()
     await case_motionless()
@@ -1815,7 +1776,6 @@ async def run_all() -> None:
     await case_responsive()
     await case_moving()
     await case_no_person()
-    await case_without_nudging()
     await case_standing()
     await case_cancel()
     await case_end_alarm()
@@ -1833,8 +1793,6 @@ async def run_all() -> None:
     await case_drive_recovery()
     await case_fetch_help()
     await case_ghost_helper()
-    await case_lidar_gaps()
-    await case_nudge_motor_min()
     await case_helper_on_the_way()
     await case_wheels_slip()
     await case_spot_standoff()
@@ -1851,10 +1809,8 @@ def main() -> None:
         "HEALTH_LEAD_WAIT_S": 0.5,
     }
     old = {n: getattr(config, n) for n in short}
-    old_reaction = pr._REACTION_S
     for n, v in short.items():
         setattr(config, n, v)
-    pr._REACTION_S = 0.8
     try:
         test_assessment()
         test_detection()
@@ -1867,7 +1823,6 @@ def main() -> None:
     finally:
         for n, v in old.items():
             setattr(config, n, v)
-        pr._REACTION_S = old_reaction
     print()
     print("all cases pass" if error == 0 else f"{error} error(s)")
     sys.exit(1 if error else 0)

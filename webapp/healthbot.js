@@ -3,7 +3,7 @@
 //
 // sources: the websocket brings pose and short status at the state rate (and
 // takes the commands), /healthbot/status the full details of a check
-// (timeline, signs, nudges, skeleton), /zustand/status the live view of the
+// (timeline, signs, skeleton), /zustand/status the live view of the
 // pose detection (asking it keeps the pose detection on), /api/mapping/ortung
 // the pose in the map, its start and the healthbot drive like on /map
 
@@ -24,7 +24,6 @@ const ui = {
   startError: el("hb-start-error"),
   stop: el("hb-stop"),
   watch: el("hb-watch"),
-  nudgeOff: el("hb-nudge-off"),
   map: el("hb-map"),
   mapTitle: el("hb-map-title"),
   tapMode: el("hb-tap-mode"),
@@ -34,8 +33,6 @@ const ui = {
   skeleton: el("hb-skeleton"),
   checks: el("hb-checks"),
   verdict: el("hb-verdict"),
-  noNudges: el("hb-no-nudges"),
-  nudges: el("hb-nudges"),
   answerForm: el("hb-answer-form"),
   answer: el("hb-answer"),
   sim: el("hb-sim"),
@@ -75,7 +72,6 @@ const STATE_TEXT = {
   anfahrt: "Anfahrt",
   gesamtbild: "Gesamtbild",
   ansprechen: "Ansprechen",
-  anstupsen: "Anstupsen",
   hilfe_suchen: "sucht Helfer",
   hinfuehren: "führt Helfer hin",
   nachfrage: "Nachfrage",
@@ -86,7 +82,7 @@ const STATE_TEXT = {
   abgebrochen: "abgebrochen",
 };
 // order of the step display; every final state counts as "end"
-const SEQUENCE = ["anfahrt", "gesamtbild", "ansprechen", "anstupsen", "hilfe_suchen", "hinfuehren"];
+const SEQUENCE = ["anfahrt", "gesamtbild", "ansprechen", "hilfe_suchen", "hinfuehren"];
 const FINAL = ["nachfrage", "hilfe", "ansprechbar", "unauffaellig", "keine_person", "abgebrochen"];
 
 const SCENE_TEXT = {
@@ -403,19 +399,6 @@ function showVerdict(u) {
   ui.verdict.querySelector(".hb-points").textContent = u ? `${u.punkte} von 4 Zeichen` : "";
 }
 
-function showNudges(nudges) {
-  ui.noNudges.hidden = nudges.length > 0;
-  ui.nudges.replaceChildren(
-    ...nudges.map((s) => {
-      const li = document.createElement("li");
-      // the reaction is only known once the check after the nudge has finished
-      const reaction = s.reaktion === undefined ? "" : s.reaktion ? " · Reaktion!" : " · keine Reaktion";
-      li.textContent = `Stups ${s.nr}: ${(s.weg_m * 100).toFixed(0)} cm vor, Ende durch ${s.grund}${reaction}`;
-      return li;
-    }),
-  );
-}
-
 function clockTime(t) {
   return new Date(t * 1000).toLocaleTimeString("de-DE");
 }
@@ -642,10 +625,8 @@ async function poll() {
   ui.alarm.hidden = !status.alarm;
   if (status.alarm && status.urteil) ui.alarmText.textContent = status.urteil.text;
   ui.watch.checked = !!status.wache;
-  ui.nudgeOff.hidden = status.stupsen_aktiv !== false;
   showChecks(status.checks || []);
   showVerdict(status.urteil);
-  showNudges(status.stupser || []);
   showTimeline(status.timeline || []);
   showSimulation(status.simulation, status.szenen);
   showCamera();
