@@ -1087,6 +1087,14 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Problems:** The crash has no software trace; the cause is derived from the USB dropout counts and the log ending in null bytes.
 - **Open:** Hardware fix (recommended): plug the board serial directly into a Pi USB port, not into the hub with speaker and microphone; ideally use a powered hub; check the battery sag while driving (12.0 V at rest). On the robot: idle CPU at 15 fps, whether the routes vary as intended and still pass doors safely, and whether the reboots stop after the USB change.
 
+### 09.12.2026 – Healthbot stands still while it speaks (Marlon, with Claude)
+
+- **What:** The healthbot no longer drives while its voice is busy. Before each sentence it brakes along the ramp and waits `HEALTH_QUIET_SETTLE_S` (0.4 s); drive loops hold in `_tick` while a call-out plays, and map drives start only after the sentence. The clock for drive time limits stands still meanwhile, as on a drive loss. Switch: `HEALTH_QUIET_DRIVE` in `config.py`.
+- **Why:** Robot log of the 15:20 run: finding and observing the person worked, but every time it spoke while nudging or leading a helper ("Hallo! Hören Sie mich?", "Bitte folgen Sie mir"), the Pi reported a USB overcurrent within a second and board, lidar, cameras, microphone and speaker all dropped out. The volume was at 100 % (default 70). The server did not crash, the healthbot recovered after each dropout.
+- **Changes:** `health/procedure.py` (`_hold_for_voice`, `_until_quiet`, called from `_tick`, `_homing_drive` and `_speak`), `config.py`. Not inside `_drive`: a held command there reads as "drive guard holds", which the approach takes for "close enough to nudge". A voice stuck "busy" stops holding after `_SPEAK_MAX_S`.
+- **Result:** Not yet tested on the robot.
+- **Open:** Calls while chasing a walking helper now stop the robot for the sentence; check that it still catches up. Lower the volume back to 70 % as well.
+
 ## 3. Results and measurements
 
 | Topic                                                                | Result                                                                                                                                                                            | Source                                  |
