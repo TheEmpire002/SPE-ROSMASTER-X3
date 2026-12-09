@@ -1579,3 +1579,9 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Why:** A USB hub reset takes lidar, cameras and audio along, and they come back later than the board. Going on with the board alone, it saw nobody, lost the helper and used up the search time; after 30 s the whole check was cancelled even with someone on the floor.
 - **Result:** New test cases `case_drive_recovery` (waits for the camera, then goes on; long outage while fetching help: music, then still brings the helper; drive never back: stays in `hilfe` with music) and a look-again case in `case_helper_flicker`. Full `test_health.py` passes.
 - **Open:** Test on the robot by pulling the board's USB plug during the helper search.
+
+### 09.12.2026 – Closing in on a far person: slip check (with Claude)
+
+- **Problem:** After merging "drive closer to a person found from afar" (`_close_in`), the wheel slip test failed: with the person invisible to lidar and drive guard, the robot pushed against them while closing in and then a second time when driving up to nudge (0.95 m odometry drift, limit 0.6 m).
+- **Fix:** `_close_in` uses the same slip check as the approach and stops when the wheels spin; the nudge approach then knows it already stands at the person and does not push again. Stops on missed detection frames in `_close_in` brake along the ramp (`_halt`), like the helper search.
+- **Result:** Full `test_health.py` passes.

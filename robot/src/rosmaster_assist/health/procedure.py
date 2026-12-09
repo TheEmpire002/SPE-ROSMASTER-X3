@@ -164,6 +164,8 @@ class Healthbot:
         self._helper: dict | None = None
         # lying, on the floor or slumped: then no clear answer means nudging
         self._down_position = False
+        # closing in ended with spinning wheels: it already touches the person
+        self._against_person = False
         self._music: dict = {"played": False, "error": None}
         # drive dropouts in this check, and how many it came back from
         self._drive_losses = 0
@@ -908,6 +910,7 @@ class Healthbot:
         deadline = self._now() + config.HEALTH_CLOSE_MAX_S
         lost_since: float | None = None
         held_since: float | None = None
+        slip = _SlipCheck()
         reason = "Zeitgrenze"
         while self._now() < deadline:
             now = self._now()
@@ -939,6 +942,14 @@ class Healthbot:
                 share = (d - config.HEALTH_CLOSE_TARGET_M) / config.HEALTH_APPROACH_SLOWDOWN_M
                 vx = max(config.HEALTH_APPROACH_MIN_SPEED, vx * min(1.0, share))
             driven = self._drive(vx=vx, omega=omega)
+            # wheels turn but the scene ahead does not come closer: pushing
+            # against the person or something the lidar and guard miss
+            if driven.vx > 0.0 and self._slipping(slip, start):
+                reason = "Räder drehen durch"
+                self._against_person = True
+                break
+            if driven.vx <= 0.0:
+                slip.reset()
             if vx > 0.0 and driven.vx <= 0.0:
                 # drive guard holds: something between, closer it does not get
                 held_since = held_since if held_since is not None else now
@@ -1471,6 +1482,11 @@ class Healthbot:
         approach. limited by distance and a generous time, not by a short
         timeout (robot test: gave up after 15 s while still on its way)
         """
+        if self._against_person:
+            # pushing a second time until the slip check notices again only
+            # shoves the person further (wheel slip test)
+            self._note("steht seit dem Heranfahren schon an der Person -- nah genug zum Stupsen")
+            return True
         deadline = self._now() + config.HEALTH_APPROACH_MAX_S
         start = self._odometry.pose()
         began = self._now()
