@@ -1888,9 +1888,10 @@ VOICE_CORES = "3"
 # "plughw" converts sample rate and channels as needed.
 VOICE_DEVICE = "plughw:CARD=UACDemoV10,DEV=0"
 
-# Speaking rate for Piper: >1 slower. Slightly slower is easier to
+# speaking rate for piper (length scale): >1 slower. 1.1 still turned a short
+# "Ja?" into a hiss on the small speaker (07.12.); slower is easier to
 # understand in a room with motor noise.
-VOICE_SPEED = 1.1
+VOICE_SPEED = 1.3
 
 # No more sentences than this wait in line -- otherwise the robot is still
 # talking about something that is long over. Older ones are dropped.
