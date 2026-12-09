@@ -1893,6 +1893,51 @@ VOICE_DEVICE = "plughw:CARD=UACDemoV10,DEV=0"
 # understand in a room with motor noise.
 VOICE_SPEED = 1.3
 
+# cloud voice: a neural azure voice sounds like a real person, piper does
+# not. every sentence is cached on the robot after the first time, so it
+# plays instantly and offline too; piper stays the fallback. needs a key in
+# VOICE_CLOUD_SECRETS_PATH (see docs/hardware.md), without one only piper speaks
+VOICE_CLOUD_ENABLED = True
+# {"key": "...", "region": "westeurope"}; gitignored. AZURE_SPEECH_KEY and
+# AZURE_SPEECH_REGION in the environment win over the file
+VOICE_CLOUD_SECRETS_PATH = Path(__file__).resolve().parents[2] / "voice-secrets.json"
+# warm, natural german female voice; alternatives: "de-DE-KatjaNeural"
+# (clear, a little more formal), "de-DE-AmalaNeural" (younger, friendly)
+VOICE_CLOUD_VOICE = "de-DE-SeraphinaMultilingualNeural"
+# speaking style if the voice has one (e.g. "friendly", "cheerful"); voices
+# without styles ignore it. None = neutral
+VOICE_CLOUD_STYLE: str | None = None
+# a little slower than normal: the small speaker and motor noise eat syllables
+VOICE_CLOUD_RATE = "-5%"
+VOICE_CLOUD_PITCH = "+0%"
+# silence after each sentence (ms); the service adds about half a second
+# otherwise, which only delays the next sentence
+VOICE_CLOUD_TAIL_MS = 150
+# no audio within this time (s): piper speaks this sentence, the download
+# still finishes into the cache. streaming usually starts after 0.3-0.8 s
+VOICE_CLOUD_TIMEOUT_S = 1.5
+# a stream that stops delivering for this long (s) ends the sentence
+VOICE_CLOUD_STALL_S = 3.0
+# after a failure the cloud is skipped for this long (s): offline, every
+# sentence would otherwise wait for the timeout first
+VOICE_CLOUD_RETRY_S = 60.0
+# downloads at the same time (queued sentences are fetched in advance)
+VOICE_CLOUD_PARALLEL = 3
+# rendered sentences live here (raw 24 khz pcm, about 50 kb per second of speech)
+VOICE_CLOUD_CACHE = Path.home() / ".rosmaster" / "stimme_cache"
+# size limit (mb); the sentences not said for longest are deleted first
+VOICE_CLOUD_CACHE_MB = 200
+# sentences remembered for the warm-up after a change of voice or rate
+VOICE_CLOUD_PHRASEBOOK_MAX = 500
+# fixed sentences (names of config settings) rendered in advance on every
+# start while online, so the important ones work offline from the first time
+VOICE_CLOUD_PRELOAD = (
+    "SPEECH_WAKE_REPLY", "HEALTH_QUESTION", "HEALTH_QUESTION_HELP", "HEALTH_ANNOUNCE_HELP",
+    "HEALTH_ANNOUNCE_OK", "HEALTH_NUDGE_ANNOUNCE", "HEALTH_NUDGE_CALL",
+)
+# pause (s) between two sentences of the warm-up, to leave the line to live ones
+VOICE_CLOUD_PRELOAD_GAP_S = 0.5
+
 # No more sentences than this wait in line -- otherwise the robot is still
 # talking about something that is long over. Older ones are dropped.
 VOICE_MAX_QUEUE = 3

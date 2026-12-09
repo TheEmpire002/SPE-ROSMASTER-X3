@@ -7,7 +7,9 @@ nor the drive loop may wait that long.
 
 Output, depending on what is installed on the Pi (see docs/hardware.md):
 
-``piper``      Piper (offline, natural German voice) -> aplay
+``piper``      Piper (offline German voice) -> aplay; with a key for the
+               cloud voice (see cloud_voice.py) sentences come from the
+               cloud or its cache first and Piper is the fallback
 ``espeak``     espeak-ng -> aplay, sounds tinny but is available almost everywhere
 ``text``       log only -- the server still runs
 ``simuliert``  ``--mock``: log only, speaking duration is imitated
@@ -25,6 +27,7 @@ understand itself.
 from __future__ import annotations
 
 import collections
+import itertools
 import json
 import logging
 import os
@@ -36,6 +39,7 @@ import threading
 import time
 
 from .. import config
+from . import cloud_voice
 
 log = logging.getLogger(__name__)
 
@@ -124,6 +128,9 @@ class Voice:
         self._said = 0
         self._discarded = 0
         self._error: str | None = None
+        self._cloud: cloud_voice.CloudVoice | None = None
+        # counts mute/priority: a sentence still waiting for the cloud sees it was cancelled
+        self._cancelled = 0
 
     # --- Operation ------------------------------------------------------------
 
@@ -151,12 +158,21 @@ class Voice:
         log.info("Voice: output %s on %s", self._output, config.VOICE_DEVICE)
         if self._output in (PIPER, ESPEAK):
             self._set_volume()
+            if config.VOICE_CLOUD_ENABLED:
+                self._cloud = cloud_voice.CloudVoice()
+                if self._cloud.configured:
+                    log.info("Voice: cloud voice %s, Piper as fallback", config.VOICE_CLOUD_VOICE)
+                    self._cloud.start()
+                else:
+                    log.info("Voice: no key for the cloud voice -- Piper only")
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="stimme", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        if self._cloud is not None:
+            self._cloud.stop()
         self.mute()
         self._new_signal.set()
         if self._thread is not None:
@@ -197,6 +213,9 @@ class Voice:
             self._queue.append(text)
         if priority:
             self._stop_processes()
+        if self._cloud is not None:
+            # fetch it now: while the current sentence plays, this one downloads
+            self._cloud.prefetch(text)
         self._new_signal.set()
         return True
 
@@ -239,8 +258,11 @@ class Voice:
         }
 
     def status(self) -> dict:
+        # outside the lock: it looks at the cache folder
+        cloud = self._cloud.status() if self._cloud is not None else None
         with self._lock:
             return {
+                "cloud": cloud,
                 "aktiviert": config.VOICE_ENABLED,
                 "verfuegbar": self.available,
                 "simuliert": self._mock,
@@ -385,6 +407,8 @@ class Voice:
             return
         if self._output == TEXT:
             return
+        if self._speak_cloud(text):
+            return
 
         # The single volume control (config.VOLUME); the mixer is fixed.
         factor = max(0.0, min(100.0, float(config.VOLUME))) / 100.0
@@ -445,23 +469,103 @@ class Voice:
             if message != self._error:
                 log.warning("Voice: speech synthesis failed: %s", message)
             self._error = message
-        elif target.returncode == 0:
+        else:
+            self._outcome(target.returncode, error)
+
+    def _speak_cloud(self, text: str) -> bool:
+        """Speak with the cloud voice, from the cache if possible. False: Piper has to."""
+        cloud = self._cloud
+        if cloud is None or not cloud.configured:
+            return False
+        cancelled = self._cancelled
+        path = cloud.cached(text)
+        if path is not None:
+            chunks, source = self._read_pcm(path), "aus_cache"
+        else:
+            d = cloud.download(text)
+            if d is None:  # paused after a failure: no waiting at all
+                cloud.count("piper_ersatz")
+                return False
+            stream = d.chunks(config.VOICE_CLOUD_TIMEOUT_S, config.VOICE_CLOUD_STALL_S)
+            try:
+                first = next(stream)
+            except cloud_voice.CloudError as exc:
+                # too slow or offline: piper now, the download still fills the cache
+                log.info("Voice: cloud %s -- Piper speaks", exc)
+                cloud.count("piper_ersatz")
+                return False
+            chunks, source = itertools.chain([first], stream), "aus_cloud"
+        if self._cancelled != cancelled:
+            return True  # muted while waiting for the cloud
+        cloud.count(source)
+        self._play_pcm(chunks, cloud_voice.SAMPLE_RATE)
+        return True
+
+    @staticmethod
+    def _read_pcm(path):
+        try:
+            with open(path, "rb") as f:
+                while data := f.read(4 * cloud_voice.CHUNK):
+                    yield data
+        except OSError:
+            return  # deleted by the size limit in that moment: the sentence is skipped
+
+    def _play_pcm(self, chunks, rate: int) -> None:
+        """Raw 16-bit mono audio through aplay, scaled to the volume, cancellable."""
+        import numpy as np
+
+        factor = max(0.0, min(100.0, float(config.VOLUME))) / 100.0
+        target = subprocess.Popen(
+            ["aplay", "-q", "-D", config.VOICE_DEVICE, "-r", str(rate), "-f", "S16_LE", "-c", "1", "-t", "raw"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        with self._lock:
+            self._processes = [target]
+        deadline = time.monotonic() + config.VOICE_TIMEOUT_S
+        error = None
+        rest = b""
+        try:
+            for data in chunks:
+                if target.poll() is not None or time.monotonic() > deadline:
+                    break  # cancelled (mute / priority), speaker gone or too long
+                data = rest + data
+                # a sample has two bytes, half a one waits for the next chunk
+                even = len(data) - len(data) % 2
+                data, rest = data[:even], data[even:]
+                if factor < 0.999:
+                    data = (np.frombuffer(data, dtype="<i2").astype(np.float32) * factor).astype("<i2").tobytes()
+                target.stdin.write(data)
+            target.stdin.close()
+            target.wait(timeout=max(1.0, deadline - time.monotonic()))
+            error = target.stderr.read()
+        except (BrokenPipeError, ValueError):
+            error = b"Ausgabeprogramm vorzeitig beendet"
+        except OSError as exc:
+            error = str(exc).encode()
+        except subprocess.TimeoutExpired:
+            error = b"Zeitlimit beim Sprechen"
+        finally:
+            self._stop_processes()
+        self._outcome(target.returncode, error)
+
+    def _outcome(self, returncode: int | None, error: bytes | None) -> None:
+        """Count a played sentence or report the speaker error (once, not every sentence)."""
+        if returncode == 0:
             if self._error:
                 log.info("Voice: speaker is back")
             self._error = None
             self._said += 1
-        elif target.returncode is not None and target.returncode < 0:
+        elif returncode is not None and returncode < 0:
             pass  # deliberately cancelled (mute / priority)
         else:
-            message = (error or b"").decode("utf-8", "replace").strip() or f"aplay Code {target.returncode}"
+            message = (error or b"").decode("utf-8", "replace").strip() or f"aplay Code {returncode}"
             if message != self._error:
-                # Report it loudly only once, not on every sentence while the
-                # speaker is missing.
                 log.warning("Voice: output failed: %s", message)
             self._error = message
 
     def _stop_processes(self) -> None:
         with self._lock:
+            self._cancelled += 1
             processes, self._processes = self._processes, []
             current, self._current = self._current, None
         if current is not None:
