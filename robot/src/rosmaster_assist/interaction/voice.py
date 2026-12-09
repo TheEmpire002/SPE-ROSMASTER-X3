@@ -482,13 +482,14 @@ class Voice:
         cloud = self._cloud
         if cloud is None:
             return False
-        if not cloud.configured:
-            cloud.remember(text)  # without a key: collect sentences for render_voice.py
-            return False
         cancelled = self._cancelled
+        # the cache first: an offline robot without a key plays clips rendered on the pc
         path = cloud.cached(text)
         if path is not None:
             chunks, source = self._read_pcm(path), "aus_cache"
+        elif not cloud.configured:
+            cloud.remember(text)  # without a key: collect sentences for render_voice.py
+            return False
         else:
             d = cloud.download(text)
             if d is None:  # paused after a failure: no waiting at all
