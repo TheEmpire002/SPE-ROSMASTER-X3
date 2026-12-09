@@ -2264,6 +2264,22 @@ HEALTH_SPOT_CONFIRM_FRAMES = 3
 
 # Overall picture: observe this long (s) how much the person moves.
 HEALTH_OBSERVE_S = 5.0
+# found from afar (approach watch, viewpoint, across the room): farther than
+# HEALTH_CLOSE_MAX_M (m) it first drives up to HEALTH_CLOSE_TARGET_M, keeping
+# them centred, at most HEALTH_CLOSE_MAX_S (s). robot test 09.12.: it stayed
+# far away, observed and spoke from there. the distance is the smaller of the
+# lidar and the size in the image: the lidar passes over someone lying
+HEALTH_CLOSE_MAX_M = 1.6
+HEALTH_CLOSE_TARGET_M = 1.1
+HEALTH_CLOSE_MAX_S = 20.0
+HEALTH_CLOSE_SPEED = 0.2
+# turns on the spot first while the person is further off centre (degrees)
+HEALTH_CLOSE_TURN_FIRST_DEG = 15.0
+# body sizes (m) for the distance from the image: standing height, sitting
+# height, and the longest side of someone lying or slumped
+HEALTH_SIZE_STANDING_M = 1.7
+HEALTH_SIZE_SITTING_M = 1.2
+HEALTH_SIZE_LYING_M = 1.5
 # If the keypoints move less than this on average (pixels, 640 image), the
 # person counts as motionless. Holds for a person whose box diagonal is
 # HEALTH_MOTIONLESS_REF_DIAG_PX; for smaller/larger people the threshold
