@@ -76,6 +76,10 @@ NEAR_VIEW = "nah"   # c270 on the tilt servo (pose)
 WIDE_VIEW = "weit"  # fixed wide camera (wide_pose), people tagged "weit"
 
 
+class _DriveGone(Exception):
+    """The drive stayed away during the call for help (HEALTH_HELP_DRIVE_WAIT_S)."""
+
+
 class Healthbot:
     def __init__(self, watchdog, odometry, homing, lidar=None, pose=None,
                  voice=None, speech=None, mukke=None, report=None, on_finished=None,
@@ -134,6 +138,14 @@ class Healthbot:
         self._paused_s = 0.0
         self._lost_during = False
         self._loss_timer: asyncio.Task | None = None
+        # after a reconnect: waits for lidar, camera and map position (_recover)
+        self._recover_task: asyncio.Task | None = None
+        # the drive stayed away during the call for help: drive loops give up
+        self._drive_gone = False
+        # music started because the drive stayed away; stops when it is back
+        self._loss_music = False
+        # what it was doing when the drive dropped out, to say where it goes on
+        self._step_at_loss = ""
         self._reset_record()
 
     def _reset_record(self) -> None:
@@ -152,6 +164,9 @@ class Healthbot:
         # lying, on the floor or slumped: then no clear answer means nudging
         self._down_position = False
         self._music: dict = {"played": False, "error": None}
+        # drive dropouts in this check, and how many it came back from
+        self._drive_losses = 0
+        self._recoveries = 0
 
     # ------------------------------------------------------------------ status
 
@@ -338,40 +353,123 @@ class Healthbot:
     def drive_lost(self, reason: str = "Verbindung zum Antrieb verloren") -> None:
         """Drive connection gone (usb reset): stop and wait for it to come back.
 
-        A short dropout used to end the whole check. Now it pauses and goes
-        on after ``drive_back()``; if the drive stays away longer than
-        HEALTH_DRIVE_RECONNECT_S, the check is cancelled.
+        When it is back, the check stays paused until lidar, camera and map
+        position are back as well (a usb hub reset takes them along) and
+        then goes on where it was (``_recover``). Away longer than
+        HEALTH_DRIVE_RECONNECT_S: before the alarm the check is cancelled;
+        once a person needs help it calls with music and keeps waiting, the
+        job is not given up.
         """
         if not self.active:
             return
         self._watchdog.stop()
-        if self._drive_lost_at is not None:
-            return
-        self._drive_lost_at = time.monotonic()
+        if self._recover_task is not None:
+            # dropped out again while the sensors were coming back
+            self._recover_task.cancel()
+            self._recover_task = None
+        if self._drive_lost_at is None:
+            self._drive_lost_at = time.monotonic()
+            self._drive_losses += 1
+            self._step_at_loss = self._step
         if self._homing.active:
             self._lost_during = True
             self._homing.cancel(reason)
-        self._note(f"{reason} -- wartet bis zu {config.HEALTH_DRIVE_RECONNECT_S:.0f} s")
-        self._loss_timer = asyncio.create_task(self._loss_deadline(reason))
+        if self._loss_timer is None:
+            self._note(f"{reason} -- wartet bis zu {config.HEALTH_DRIVE_RECONNECT_S:.0f} s")
+            self._loss_timer = asyncio.create_task(self._loss_deadline(reason))
 
     def drive_back(self) -> None:
-        """Drive connection is back: a paused check goes on."""
-        if self._drive_lost_at is None:
+        """Drive connection is back: wait for the other sensors, then go on."""
+        if self._drive_lost_at is None or self._recover_task is not None:
             return
-        self._paused_s += time.monotonic() - self._drive_lost_at
-        self._drive_lost_at = None
         if self._loss_timer is not None:
             self._loss_timer.cancel()
             self._loss_timer = None
-        if self.active:
-            self._note("Antrieb wieder verbunden -- macht weiter")
+        if not self.active:
+            self._resume()
+            return
+        self._note("Antrieb wieder verbunden -- wartet auf Lidar, Kamera und Ortung")
+        self._recover_task = asyncio.create_task(self._recover())
+
+    async def _recover(self) -> None:
+        """Stay paused until the sensors a usb reset took along are back.
+
+        Going on with the board alone, it saw nobody, lost the helper and
+        used up the search time. Gives up waiting after HEALTH_RECOVER_S
+        and goes on with what there is.
+        """
+        deadline = time.monotonic() + config.HEALTH_RECOVER_S
+        missing = self._sensors_missing()
+        while missing and time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            missing = self._sensors_missing()
+        self._recover_task = None
+        if missing:
+            self._note(f"nach {config.HEALTH_RECOVER_S:.0f} s noch ohne {', '.join(missing)} "
+                       "-- macht trotzdem weiter")
+        await self._stop_loss_music()
+        self._resume()
+        self._note(f"alles wieder da -- macht weiter: {self._step_at_loss or 'Prüfung'}")
+
+    def _resume(self) -> None:
+        if self._drive_lost_at is not None:
+            self._paused_s += time.monotonic() - self._drive_lost_at
+        self._drive_lost_at = None
+        self._recoveries += 1
+
+    def _sensors_missing(self) -> list[str]:
+        """What a usb reset took along and is not back yet (german, for the timeline)."""
+        missing = []
+        if self._lidar is not None and self._points() is None:
+            missing.append("Lidar")
+        if self._pose_on and self._pose is not None and not self._pose_fresh():
+            missing.append("Kamera")
+        if self._by_map():
+            map_pose = getattr(self._homing, "map_pose", None)
+            if callable(map_pose) and map_pose() is None:
+                missing.append("Ortung")
+        return missing
+
+    def _pose_fresh(self) -> bool:
+        # frames come in again (with or without people): the camera is back
+        status = getattr(self._pose, "status", None)
+        if not callable(status):
+            return True
+        age = status().get("letzte_erkennung_vor_s")
+        return age is not None and age <= config.HEALTH_RECOVER_POSE_AGE_S
 
     async def _loss_deadline(self, reason: str) -> None:
         await asyncio.sleep(config.HEALTH_DRIVE_RECONNECT_S)
-        if self._drive_lost_at is not None:
+        if self._drive_lost_at is None:
+            return
+        if not self._alarm:
             self._loss_timer = None
             self._drive_lost_at = None
             self.cancel(f"{reason}, nach {config.HEALTH_DRIVE_RECONNECT_S:.0f} s nicht zurück")
+            return
+        # a person needs help: never drop the job, call for help from here
+        # meanwhile and go on fetching help as soon as the drive is back
+        self._note(f"{reason}: Antrieb bleibt weg -- ruft mit Musik um Hilfe und wartet weiter")
+        await self._send("emergency", "Healthbot: Antrieb ausgefallen -- rufe vor Ort mit Musik um Hilfe")
+        if not self._music_started:
+            await self._play_music()
+            self._loss_music = self._music_started
+        await asyncio.sleep(max(0.0, config.HEALTH_HELP_DRIVE_WAIT_S - config.HEALTH_DRIVE_RECONNECT_S))
+        if self._drive_lost_at is not None:
+            self._loss_timer = None
+            self._drive_gone = True  # the drive loops give up, _help keeps the music on
+
+    async def _stop_loss_music(self) -> None:
+        """The drive is back: the music was only a stand-in while it was away."""
+        if not self._loss_music or self._mukke is None:
+            return
+        self._loss_music = False
+        self._music_started = False
+        try:
+            # stop() waits up to 2 s for mpv, so not in the event loop
+            await asyncio.to_thread(self._mukke.stop)
+        except Exception:  # noqa: BLE001 -- going on matters more than the music
+            log.exception("HEALTHBOT: stopping the music failed")
 
     async def end_alarm(self, reason: str) -> None:
         """Stop by the human: cancel the check, alarm music off and back to
@@ -468,6 +566,7 @@ class Healthbot:
             "verdict": None if self._verdict is None else dict(self._verdict),
             "reason": reason,
             "alarm": self._alarm,
+            "drive_losses": self._drive_losses,
             "timeline": [dict(t) for t in self._timeline],
             "checks": [dict(self._checks[n]) for n in am.SIGNS],
             "assessment": assessment,
@@ -488,9 +587,14 @@ class Healthbot:
     def _end_loss(self) -> None:
         # a timer left over from an earlier check must not cancel the next one
         self._drive_lost_at = None
+        self._drive_gone = False
+        self._loss_music = False
         if self._loss_timer is not None:
             self._loss_timer.cancel()
             self._loss_timer = None
+        if self._recover_task is not None:
+            self._recover_task.cancel()
+            self._recover_task = None
 
     def _finished(self, task: asyncio.Task) -> None:
         self._end_loss()
@@ -510,6 +614,16 @@ class Healthbot:
             return self._watchdog.submit(DriveCommand(), source="autonom")
         return self._watchdog.submit(DriveCommand(vx=vx, omega=omega), source="autonom", margin_m=margin_m)
 
+    def _halt(self) -> None:
+        """Brake along the watchdog ramp instead of cutting the motors.
+
+        For planned stops while driving (helper search and chase). A hard
+        stop from speed followed by a start is a current surge that dips the
+        voltage and resets the usb hub on the X3, the board is then gone.
+        Safety stops (cancel, drive lost) stay hard via ``watchdog.stop()``.
+        """
+        self._watchdog.submit(DriveCommand(), source="autonom")
+
     def _now(self) -> float:
         """Clock for drive time limits: stands still while the drive is lost."""
         paused = self._paused_s
@@ -519,6 +633,8 @@ class Healthbot:
 
     async def _wait_drive(self) -> None:
         while self._drive_lost_at is not None:
+            if self._drive_gone:
+                raise _DriveGone()
             await asyncio.sleep(0.2)
 
     async def _tick(self) -> None:
@@ -544,7 +660,8 @@ class Healthbot:
                 await asyncio.sleep(0.2)
                 said = watch() if watch is not None and self._homing.active else None
                 if said:
-                    self._homing.cancel(said if isinstance(said, str) else watch_reason)
+                    # a planned end, not a safety stop: brake along the ramp
+                    self._homing.cancel(said if isinstance(said, str) else watch_reason, gentle=True)
                     while self._homing.active:
                         await asyncio.sleep(0.05)
                     return True
@@ -937,7 +1054,7 @@ class Healthbot:
                 suspect = False
                 self._drive(omega=config.HEALTH_SEARCH_OMEGA)
             await self._tick()
-        self._watchdog.stop()
+        self._halt()
         return None
 
     async def _face_target(self) -> None:
@@ -1449,13 +1566,22 @@ class Healthbot:
             except Exception:
                 log.exception("HEALTHBOT: on_help failed")
         await self._speak(config.HEALTH_ANNOUNCE_HELP, priority=True)
-        led = await self._fetch_help() if config.HEALTH_FETCH_HELP else None
-        if led:
-            self._note("Helfer ist bei der Person", HELP)
-            self._step = "Helfer zur Person gebracht"
+        try:
+            led = await self._fetch_help() if config.HEALTH_FETCH_HELP else None
+            if led:
+                self._note("Helfer ist bei der Person", HELP)
+                self._step = "Helfer zur Person gebracht"
+                return
+            if led is None:
+                await self._home()
+        except _DriveGone:
+            # the music started while waiting keeps calling from here
+            self._note(f"Antrieb nach {config.HEALTH_HELP_DRIVE_WAIT_S:.0f} s nicht zurück -- "
+                       "bleibt hier und ruft weiter um Hilfe", HELP)
+            if not self._music_started:
+                await self._play_music()
+            self._step = "Hilfe gerufen (Antrieb ausgefallen)"
             return
-        if led is None:
-            await self._home()
         # music even if the homing drive did not fully work: it should call
         # people over wherever the robot is (after leading alone: at the person)
         await self._play_music()
@@ -1569,7 +1695,7 @@ class Healthbot:
             p, good = self._confirm_helper(victim, p, good)
             if p is not None:
                 if abs(p["winkel"]) <= config.HEALTH_CENTERED_DEG and good >= config.HEALTH_HELPER_CONFIRM_FRAMES:
-                    self._watchdog.stop()
+                    self._halt()
                     return p
                 limit = config.HEALTH_SEARCH_OMEGA
                 self._drive(omega=max(-limit, min(limit, math.radians(p["winkel"]) * 1.5)))
@@ -1600,8 +1726,15 @@ class Healthbot:
         next_call = 0.0
         calls = 0
         bearing = float(helper["winkel"])
+        # last command towards the helper (vx, omega), for coasting through gaps
+        last = (0.0, 0.0)
+        recoveries = self._recoveries
         try:
             while self._now() < deadline:
+                if self._recoveries != recoveries:
+                    # back after a dropout: the old command is stale, start afresh
+                    recoveries = self._recoveries
+                    last, lost_since = (0.0, 0.0), None
                 now = self._now()
                 p = self._follow_track(helper)
                 if p is None and lost_since is not None:
@@ -1613,11 +1746,18 @@ class Healthbot:
                     if now - lost_since > config.HEALTH_HELPER_LOST_S:
                         self._note("Helfer aus dem Blick verloren -- sucht weiter")
                         return False
-                    if abs(bearing) > config.HEALTH_CENTERED_DEG:
+                    gap = now - lost_since
+                    if gap < config.HEALTH_HELPER_COAST_S and last[0] > 0.0:
+                        # a walking person drops out of the pose detection for a
+                        # frame or two; stop/go at 20 hz reset the usb hub (board
+                        # gone), so roll on with the last command, fading out
+                        share = 1.0 - gap / config.HEALTH_HELPER_COAST_S
+                        self._drive(vx=last[0] * share, omega=last[1] * share)
+                    elif abs(bearing) > config.HEALTH_CENTERED_DEG:
                         # turn to where they were last seen, they left the picture there
                         self._drive(omega=math.copysign(config.HEALTH_SEARCH_OMEGA, bearing))
                     else:
-                        self._watchdog.stop()
+                        self._halt()
                     await self._tick()
                     continue
                 lost_since = None
@@ -1645,6 +1785,7 @@ class Healthbot:
                 limit = config.HEALTH_APPROACH_OMEGA_MAX
                 speed = config.HEALTH_HELPER_CHASE_SPEED if chasing else config.HEALTH_LEAD_SPEED
                 driven = self._drive(vx=speed, omega=max(-limit, min(limit, math.radians(p["winkel"]))))
+                last = (driven.vx, driven.omega)
                 if driven.vx <= 0.0:
                     # drive guard holds: the helper or something next to them is just ahead
                     held_since = held_since if held_since is not None else now
@@ -1656,7 +1797,8 @@ class Healthbot:
             # still seen and upright after the time limit: talk from here
             return True
         finally:
-            self._watchdog.stop()
+            # a cancel has already stopped hard; a normal end brakes along the ramp
+            self._halt()
 
     def _helper_stops(self, victim) -> list[tuple[float, float] | None]:
         """Where to look for a helper, None meaning right here.
@@ -1740,7 +1882,18 @@ class Healthbot:
                 continue
             self._note(f"Helfer gefunden ({helper['winkel']:+.0f}°), fährt hin")
             self._call_out(config.HEALTH_HELPER_HAIL)
-            if not await self._go_to_helper(helper, victim):
+            recoveries = self._recoveries
+            reached = await self._go_to_helper(helper, victim)
+            if not reached and self._recoveries != recoveries:
+                # the drive dropped out during the chase: the helper is most
+                # likely still close, so look here before the next search point
+                self._note("nach dem Neuverbinden: sucht den Helfer hier wieder")
+                again = await self._look_for_helper(victim, max(0.0, min(config.HEALTH_HELPER_LOOK_S,
+                                                                         until - self._now())))
+                if again is not None:
+                    self._call_out(config.HEALTH_HELPER_HAIL)
+                    reached = await self._go_to_helper(again, victim)
+            if not reached:
                 continue
             self._helper["gefunden"] = True
             await self._speak(config.HEALTH_HELPER_CALL, priority=True)
@@ -1783,11 +1936,12 @@ class Healthbot:
                 lost_since = lost_since or time.monotonic()
                 if time.monotonic() - lost_since >= config.HEALTH_FOLLOW_LOST_S:
                     stalled = True
-                    self._homing.cancel("wartet auf den Helfer")
+                    self._homing.cancel("wartet auf den Helfer", gentle=True)
             while self._homing.active:
                 await asyncio.sleep(0.1)
             if self._lost_during:
                 await self._wait_drive()
+                self._call_out(config.HEALTH_HELPER_RESUME_CALL)
                 continue
             if not stalled:
                 break
@@ -1906,6 +2060,7 @@ def _thresholds() -> dict:
         "HEALTH_HELPER_CHASE_SPEED", "HEALTH_LEAD_SPEED", "HEALTH_FOLLOW_MAX_M", "HEALTH_FOLLOW_HALF_DEG",
         "HEALTH_FOLLOW_LOST_S", "HEALTH_LEAD_TRIES", "HEALTH_HELP_BACK_M", "HEALTH_SLIP_WINDOW_S",
         "HEALTH_SLIP_MIN_WAY_M", "HEALTH_SLIP_RATIO", "HEALTH_SPOT_STANDOFF_M", "HEALTH_SPOT_WATCH_M",
+        "HEALTH_DRIVE_RECONNECT_S", "HEALTH_RECOVER_S", "HEALTH_HELP_DRIVE_WAIT_S", "HEALTH_HELPER_COAST_S",
     )
     return {n: getattr(config, n, None) for n in names}
 
