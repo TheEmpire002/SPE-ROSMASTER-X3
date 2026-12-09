@@ -150,10 +150,14 @@ SETTINGS: list[Setting] = [
                       "bremst er geplante Bögen ab."),
 
     # --- Cameras
-    Setting("CAMERA_FPS", "kamera", "Bilder pro Sekunde", "fps", 1, config.CAMERA_MAX_FPS, 1,
-                help_text=f"Die Kameras schaffen höchstens {config.CAMERA_MAX_FPS} fps, bei wenig Licht "
-                      "weniger. Mehr kostet CPU und WLAN-Bandbreite. Was tatsächlich ankommt, "
-                      "steht unten bei den Kameras."),
+    Setting("CAMERA_MAX_FPS", "kamera", "Aufnahmerate der Kameras", "fps", 5, config.CAMERA_HW_MAX_FPS, 1,
+                help_text=f"So schnell nehmen die Kameras auf (höchstens {config.CAMERA_HW_MAX_FPS} fps). "
+                      "Jedes Bild kostet CPU, auch wenn es niemand ansieht -- 15 reicht für "
+                      "Stream und Gesten. Die Kameras werden dafür kurz neu geöffnet."),
+    Setting("CAMERA_FPS", "kamera", "Bilder pro Sekunde", "fps", 1, config.CAMERA_HW_MAX_FPS, 1,
+                help_text="Für Stream und Erkennung, höchstens so viele wie die Aufnahmerate, bei "
+                      "wenig Licht weniger. Mehr kostet CPU und WLAN-Bandbreite. Was tatsächlich "
+                      "ankommt, steht unten bei den Kameras."),
     Setting("CAMERA_RESOLUTION", "kamera", "Auflösung",
                 options=("320x240", "640x480", "800x600", "1280x720"),
                 help_text="Kann eine Kamera die Auflösung nicht, nimmt sie die nächstbeste. "

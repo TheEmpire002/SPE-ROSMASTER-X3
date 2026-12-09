@@ -54,10 +54,28 @@ class PlannedPath(NamedTuple):
     guessed: bool = False               # leads through unknown or narrow spots
 
 
+def _value_noise(x: np.ndarray, y: np.ndarray, seed: float) -> np.ndarray:
+    """Smooth noise 0..1 over world coordinates (lattice spacing 1), fixed by ``seed``."""
+    ix, iy = np.floor(x), np.floor(y)
+    fx, fy = x - ix, y - iy
+    # smoothstep, so the surcharge has no ridges along the lattice lines
+    fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+
+    def corner(cx, cy):
+        # cheap hash of the lattice point, world anchored: a grown map keeps its noise
+        v = np.sin(cx * 12.9898 + cy * 78.233 + seed * 37.719) * 43758.5453
+        return v - np.floor(v)
+
+    top = corner(ix, iy) * (1 - fx) + corner(ix + 1, iy) * fx
+    bottom = corner(ix, iy + 1) * (1 - fx) + corner(ix + 1, iy + 1) * fx
+    return top * (1 - fy) + bottom * fy
+
+
 class Grid:
     """Planning grid built from a map, with drivable cells and costs."""
 
-    def __init__(self, occ_map, blocked=(), corridor=None, guess: bool = False) -> None:
+    def __init__(self, occ_map, blocked=(), corridor=None, guess: bool = False,
+                 route_seed: float | None = None) -> None:
         f = max(1, int(round(config.NAV_PLAN_RESOLUTION_M / occ_map.resolution)))
         self.resolution = occ_map.resolution * f
         self.origin = occ_map.origin
@@ -104,6 +122,16 @@ class Grid:
             if guess:
                 self.drivable |= self._along(points, config.BREADCRUMB_CORE_M)
             self.cost = np.where(trail, self.cost * config.BREADCRUMB_COST_FACTOR, self.cost)
+        if route_seed is not None and config.ROUTE_VARIETY > 0:
+            # smooth random surcharge, fixed by the seed: replans of the same
+            # drive keep their route, a new seed may pick another door or the
+            # other side of a table. only raises costs, so a* stays exact
+            gy, gx = np.mgrid[0:self.height, 0:self.width]
+            mx = self.origin[0] + (gx + 0.5) * self.resolution
+            my = self.origin[1] + (gy + 0.5) * self.resolution
+            noise = _value_noise(mx / config.ROUTE_VARIETY_SCALE_M,
+                                 my / config.ROUTE_VARIETY_SCALE_M, route_seed)
+            self.cost = self.cost * (1.0 + config.ROUTE_VARIETY * noise)
 
     def _along(self, points: np.ndarray, radius_m: float) -> np.ndarray:
         """Cells within ``radius_m`` of the trail points."""
@@ -320,15 +348,18 @@ def _path_from(grid: Grid, start_xy, cells, end=None) -> PlannedPath:
 
 
 def plan_path(occ_map, start_xy, goal_xy, blocked=(), corridor=None,
-              snap_m: float | None = None) -> PlannedPath | None:
+              snap_m: float | None = None, route_seed: float | None = None) -> PlannedPath | None:
     """Path from the robot to the goal: a sure one, else a guessed one; None if neither.
 
     ``snap_m``: a goal in or behind a wall that NAV_GOAL_SNAP_M does not
     reach through free space moves up to this far to the nearest drivable cell.
+    ``route_seed``: not the shortest path but a random reasonable one
+    (``ROUTE_VARIETY``); the same seed gives the same route.
     """
-    path = _plan(Grid(occ_map, blocked, corridor), start_xy, goal_xy, snap_m)
+    path = _plan(Grid(occ_map, blocked, corridor, route_seed=route_seed), start_xy, goal_xy, snap_m)
     if path is None and config.NAV_GUESS_PATHS:
-        path = _plan(Grid(occ_map, blocked, corridor, guess=True), start_xy, goal_xy, snap_m)
+        path = _plan(Grid(occ_map, blocked, corridor, guess=True, route_seed=route_seed),
+                     start_xy, goal_xy, snap_m)
         if path is not None:
             path = path._replace(guessed=True)
     return path
@@ -400,9 +431,9 @@ class BackgroundPlanner:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pfadplanung")
 
     def path(self, occ_map, start_xy, goal_xy, blocked=(), corridor=None,
-             snap_m: float | None = None) -> Future:
+             snap_m: float | None = None, route_seed: float | None = None) -> Future:
         return self._pool.submit(_safe_call, plan_path, occ_map, start_xy, goal_xy, tuple(blocked),
-                                 corridor, snap_m)
+                                 corridor, snap_m, route_seed)
 
     def gap(self, occ_map, start_xy, handled=(), blocked=()) -> Future:
         return self._pool.submit(

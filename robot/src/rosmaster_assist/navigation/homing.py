@@ -103,6 +103,7 @@ class Homing:
         self._memory = avoidance.ShortTermMemory(odometry)
         self._lift = avoidance.LiftDetector()
         self._goal_snap: float | None = None
+        self._route_seed: float | None = None     # random route, None: the shortest
         self._page = 0.0
         self._blocked_since: float | None = None
         # straight drive goal in the odometry frame; (0, 0) is home
@@ -168,7 +169,7 @@ class Homing:
     def start(self, target: tuple[float, float] | None = None, angle: float | None = None,
               kind: str | None = None, corridor=None, fallback_points=None,
               blocked_enough_m: float = 0.0, speed: float | None = None,
-              goal_snap_m: float | None = None) -> bool:
+              goal_snap_m: float | None = None, route_seed: float | None = None) -> bool:
         """Begin homing or the drive to ``target`` (map frame, m).
 
         ``angle`` (radians): align like this at the goal. ``kind="zurueck"``:
@@ -180,6 +181,8 @@ class Homing:
         ``speed`` (m/s) replaces the normal drive speed for this drive.
         ``goal_snap_m``: a goal in or behind a wall moves up to this far to
         the nearest drivable spot (see ``path_planning.plan_path``).
+        ``route_seed``: a random reasonable route instead of the shortest,
+        kept for all replans of this drive (see ``path_planning.plan_path``).
         """
         if self.active:
             return False
@@ -198,6 +201,7 @@ class Homing:
         self._path = []
         self._set_speed(speed)
         self._goal_snap = goal_snap_m
+        self._route_seed = route_seed
         self._by_map = self.map_ready
         if self._by_map:
             if target is None:
@@ -818,6 +822,8 @@ class Homing:
         now = time.monotonic()
         self._blocks = [s for s in self._blocks if s[2] > now]
         extra = {} if self._goal_snap is None else {"snap_m": self._goal_snap}
+        if self._route_seed is not None:
+            extra["route_seed"] = self._route_seed
         return self._planner.path(occ_map, (pose[0], pose[1]), target,
                                   [(s[0], s[1]) for s in self._blocks], self._corridor, **extra)
 

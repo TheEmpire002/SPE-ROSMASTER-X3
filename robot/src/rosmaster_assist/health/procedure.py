@@ -33,6 +33,7 @@ import inspect
 import logging
 import math
 import os
+import random
 import time
 
 import numpy as np
@@ -1065,14 +1066,22 @@ class Healthbot:
 
         return watch
 
+    @staticmethod
+    def _route_seed() -> float | None:
+        """A fresh random route per drive (HEALTH_RANDOM_ROUTE), drawn once:
+        a restart after a drive loss keeps the route it began with"""
+        return random.uniform(0.0, 1000.0) if config.HEALTH_RANDOM_ROUTE else None
+
     def _drive_to(self, x: float, y: float, name: str, angle: float | None = None,
                   speed: float | None = None, blocked_enough_m: float = 0.0):
         """A start function for ``_homing_drive`` in the frame of the check."""
         speed = config.HEALTH_DRIVE_SPEED if speed is None else speed
         if self._by_map():
+            seed = self._route_seed()
             return lambda: self._homing.start(target=(x, y), angle=angle, corridor=self._corridor(),
                                               blocked_enough_m=blocked_enough_m, speed=speed,
-                                              goal_snap_m=config.HEALTH_GOAL_SNAP_M)
+                                              goal_snap_m=config.HEALTH_GOAL_SNAP_M,
+                                              route_seed=seed)
         return lambda: self._homing.start_to(x, y, tolerance=config.HEALTH_GOAL_TOLERANCE_M, name=name,
                                              blocked_enough_m=blocked_enough_m, speed=speed)
 
@@ -1129,13 +1138,14 @@ class Healthbot:
         if self._by_map() and getattr(self._homing, "map_ready", False):
             # by map back to where the check started: dead reckoning over a
             # longer drive through rooms would drift
+            seed = self._route_seed()
             if origin is not None:
                 start = lambda: self._homing.start(target=origin[:2], angle=origin[2],  # noqa: E731
                                                    corridor=self._corridor(),
-                                                   speed=config.HEALTH_DRIVE_SPEED)
+                                                   speed=config.HEALTH_DRIVE_SPEED, route_seed=seed)
             else:
                 start = lambda: self._homing.start(corridor=self._corridor(),  # noqa: E731
-                                                   speed=config.HEALTH_DRIVE_SPEED)
+                                                   speed=config.HEALTH_DRIVE_SPEED, route_seed=seed)
         else:
             x, y = origin[:2] if origin is not None else (0.0, 0.0)
             start = lambda: self._homing.start_to(x, y, name="Startpunkt",  # noqa: E731
