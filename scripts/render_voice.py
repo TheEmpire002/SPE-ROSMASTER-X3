@@ -9,8 +9,8 @@ cache in the cloud voice and only falls back to Piper for new ones.
     python scripts/render_voice.py                        # render into voice_cache/
 
 Needs the Azure key in robot/voice-secrets.json (see docs/hardware.md).
-Sentences come from the code (fixed strings passed to say(), sentences from
-config.py, gesture and start tables), from the test catalog, and from the
+Sentences come from the code (fixed strings passed to say(), every complete
+sentence in config.py, gesture and start tables), from the test catalog, and from the
 robot's phrasebook (every sentence it has said, also with Piper). With
 --robot the phrasebook is fetched first and the cache copied over
 afterwards; ssh asks for the password twice. No restart needed: the server
@@ -105,7 +105,12 @@ def from_tests() -> list[str]:
 
 
 def from_config() -> list:
-    return [getattr(config, name, None) for name in config.VOICE_CLOUD_PRELOAD]
+    # every sentence in config.py, also those spoken by helpers like _call_out()
+    found = [getattr(config, name, None) for name in config.VOICE_CLOUD_PRELOAD]
+    for name in dir(config):
+        value = getattr(config, name) if name.isupper() else None
+        found += [value] if isinstance(value, str) else list(value) if isinstance(value, (tuple, list)) else []
+    return found
 
 
 def from_phrasebook(path: Path) -> list[str]:
