@@ -1663,9 +1663,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         if occ_map is None:
             return None
         pose = localization.pose()
-        # drawn as a long polyline, so not in the event loop
-        png = await asyncio.to_thread(
-            render_map_png, occ_map, pose, localization.trail(), localization.start)
+        # encoding a large map takes a moment, so not in the event loop
+        png = await asyncio.to_thread(render_map_png, occ_map, pose, None, localization.start)
         kind = "Live-Karte" if localization.live else "Karte"
         name = f" \"{occ_map.name}\"" if occ_map.name else ""
         where = "" if pose is not None else " (Position unbekannt)"
@@ -1715,10 +1714,9 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             return
         try:
             png = await asyncio.to_thread(
-                render_map_png, occ_map, localization.pose(), localization.trail(),
-                localization.start, person)
-            caption = (f"Person{' in ' + room if room else ''} (orange), Roboter (rot)"
-                       if person is not None else "Position der Person unbekannt, Roboter (rot)")
+                render_map_png, occ_map, localization.pose(), None, localization.start, person)
+            caption = (f"Person{' in ' + room if room else ''} (rot), Roboter (blau)"
+                       if person is not None else "Position der Person unbekannt, Roboter (blau)")
             await asyncio.to_thread(telegram.send_photo, png, "image/png", caption=caption)
         except telegram.TelegramError as exc:
             log.warning("Healthbot help map not sent: %s", exc)

@@ -1175,7 +1175,7 @@ The server also polls Telegram for commands. It accepts commands only from
 | `/help`                | show the available commands                                                     |
 | `/status`              | report connection, active robot behavior, music and Telegram notification state |
 | `/photo`               | send the latest image from the default camera                                   |
-| `/map`                 | send the loaded map (main or live) as a png with trail, start and robot pose    |
+| `/map`                 | send the loaded map (main or live) as a png with start and robot position       |
 | `/pause`               | stop sending automatic Telegram status notifications                            |
 | `/resume`              | resume automatic Telegram status notifications                                  |
 | `/stop`                | execute the existing immediate-stop behavior                                    |
@@ -1194,7 +1194,7 @@ not stop motors or change an active drive. `/stop` remains the real emergency
 stop. `/photo` returns a Telegram photo when the default camera has a frame;
 otherwise it returns „Noch kein aktuelles Kamerabild“. `/map` renders the
 currently loaded occupancy map with `mapping/map_image.py` (x right, y up;
-green start, blue trail, red robot with heading) and answers „Es ist keine
+green start, blue robot) and answers „Es ist keine
 Karte geladen.“ when there is none. `/follow` needs lidar and pose
 detection, like the `follow` WebSocket command it uses.
 
@@ -1203,8 +1203,8 @@ instead of the bare emergency alert (the alert still reaches the web app):
 reason, room (the fall detector's room when the person lies within
 `TELEGRAM_HELP_ROOM_RADIUS_M` of it), position on the map, flagged signs,
 verdict, trigger, time and what the robot does next. If a map is loaded, a
-png of it follows with the person as a large orange marker and the robot in
-red. Both respect `/pause`. The report comes from `Healthbot.on_help(info)`,
+png of it follows with the person as a large red dot and the robot as a
+blue dot. Both respect `/pause`. The report comes from `Healthbot.on_help(info)`,
 which the server sets.
 
 Setup on the Pi:
