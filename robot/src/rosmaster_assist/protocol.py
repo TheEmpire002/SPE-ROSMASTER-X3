@@ -63,10 +63,18 @@ From the app / the ESP to the robot
                                                           person's condition (x, y in m, odometry
                                                           frame like homing; without x/y: check
                                                           here).
+                                                          Optional "rahmen": "karte": x, y in the
+                                                          map frame, drives by map and only checks
+                                                          a person within HEALTH_AREA_RADIUS_M of
+                                                          the point ("odom" = default).
                                                           Drives and nudges! Only on the floor.
 {"type": "health_stop"}                                   cancel the healthbot check, stop
 {"type": "health_wache", "an": true}                      healthbot watch: detect a lying person
                                                           on its own and then check
+{"type": "sturz_wache", "an": true}                       fall watch: on an alarm of the wifi
+                                                          fall detection the healthbot drives
+                                                          into its room (GET /sturz/status) and
+                                                          checks; needs the room. Off at start.
 {"type": "ping"}                                          keep the connection alive
 
 From the robot to the app
@@ -94,7 +102,10 @@ From the robot to the app
                     "max":…, "verfolgt":…};
                     with healthbot additionally "healthbot": {"aktiv":…,
                     "zustand":…, "schritt":…, "alarm":…, "wache":…},
-                    everything else under GET /healthbot/status)
+                    everything else under GET /healthbot/status;
+                    always "sturz": {"aktiv":…, "verbunden":…, "raum":…,
+                    "alarm":…, "konfidenz":…, "aktivitaet":…, "letzter":
+                    {"id","zeit","reaktion"}|null}, more under GET /sturz/status)
 {"type": "vitals", "bpm":…, "motion":…}                   forwarded ESP data
 {"type": "alert",  "level": "info"|"warning"|"emergency", "text": "…"}
 {"type": "error",  "text": "…"}                           invalid message or similar
@@ -176,6 +187,7 @@ def state_message(
     occ_map: dict[str, Any] | None = None,
     healthbot: dict[str, Any] | None = None,
     camera_tilt: dict[str, Any] | None = None,
+    fall: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     msg: dict[str, Any] = {
         "type": "state",
@@ -200,6 +212,8 @@ def state_message(
         msg["healthbot"] = healthbot
     if camera_tilt is not None:
         msg["kamera_neigung"] = camera_tilt
+    if fall is not None:
+        msg["sturz"] = fall
     if pose is not None:
         x, y, angle = pose
         msg["pose"] = {

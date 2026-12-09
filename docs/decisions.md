@@ -517,6 +517,15 @@ not grow.
 `PROGRESS_SHARE`/`PROGRESS_WINDOW_S`) or a sensor for the close range
 (ultrasound, bumper) is added.
 
+**Addendum 01.12.:** "both for all autonomous modes" was not true in the
+code: the camera only ran while exploring, and drives to a goal or home had
+neither the depth points nor the progress watch. Robot test: it drove into a
+low object on such a drive and kept pushing. Now these drives switch the
+camera on (`NAV_USE_DEPTH`), take the memory points into their detour and
+path follower, and use the progress watch with phantom, backing off to the
+side and another way (`NAV_STUCK_*`, `NAV_UNSTICK_*`). Following and
+interaction still have only the drive guard.
+
 ---
 
 ## E12 — Using the map: own localization in the map, path planning, mapping drive room by room

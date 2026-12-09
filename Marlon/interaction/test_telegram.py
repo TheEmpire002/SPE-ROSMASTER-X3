@@ -122,7 +122,10 @@ class TelegramCommandTests(unittest.TestCase):
         self.assertTrue(telegram._read_state()["paused"])
         with self.assertRaisesRegex(telegram.TelegramError, "pausiert"):
             telegram.send_message("Hallo")
-        self.service._handle_update(self.update(2, "/status"), "555", "-42", {123})
+        # the server provides the status text, here a stand-in
+        self.service._on_status = lambda: None
+        with patch.object(self.service, "_run_async", return_value="Meldungen pausiert."):
+            self.service._handle_update(self.update(2, "/status"), "555", "-42", {123})
         self.assertIn("pausiert", send.call_args.args[0])
         self.service._handle_update(self.update(3, "/resume"), "555", "-42", {123})
         self.assertFalse(telegram._read_state()["paused"])
@@ -165,6 +168,22 @@ class TelegramCommandTests(unittest.TestCase):
             with patch("rosmaster_assist.telegram._allowed_users", return_value=set()):
                 self.service._poll()
         request.assert_not_called()
+
+    @patch("rosmaster_assist.telegram._send_message")
+    @patch("rosmaster_assist.telegram.send_photo")
+    def test_image_results_are_sent_as_photo(self, photo, send):
+        # /map and similar commands return (bytes, mime, caption) instead of text
+        self.service._on_command = lambda name, args: None
+        with patch.object(self.service, "_run_async", return_value=(b"png", "image/png", "Karte")):
+            self.service._handle_update(self.update(1, "/map"), "555", "-42", {123})
+        photo.assert_called_once_with(b"png", "image/png", caption="Karte")
+        send.assert_not_called()
+
+    @patch("rosmaster_assist.telegram._send_message")
+    def test_help_lists_new_commands(self, send):
+        self.service._handle_update(self.update(1, "/help"), "555", "-42", {123})
+        for command in ("/follow", "/map", "/music_resume"):
+            self.assertIn(command, send.call_args.args[0])
 
     def test_receiver_runs_and_stops_in_background(self):
         polled = threading.Event()
@@ -218,7 +237,7 @@ class TelegramEndpointTests(unittest.TestCase):
             self.assertEqual((status, body), (400, {"fehler": "Telegram ist nicht erreichbar"}))
 
 
-class TelegramCommandTests(unittest.TestCase):
+class TelegramNotificationTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.state = pathlib.Path(self.directory.name) / "telegram-state.json"
@@ -282,6 +301,61 @@ class TelegramCommandTests(unittest.TestCase):
         with patch("rosmaster_assist.telegram._send_message") as send_message:
             service._handle_update(update, "123", "-42", {99})
             send_message.assert_not_called()
+
+
+class TelegramPhotoTests(unittest.TestCase):
+    @patch("rosmaster_assist.telegram.urlopen")
+    def test_photo_caption_and_png_filename(self, open_url):
+        open_url.return_value.__enter__.return_value = io.BytesIO(b'{"ok": true}')
+        with patch("rosmaster_assist.telegram._credentials", return_value=("555:secret", "-42")):
+            telegram.send_photo(b"\x89PNG", "image/png", caption="Karte")
+        body = open_url.call_args.args[0].data
+        self.assertIn(b'name="caption"\r\n\r\nKarte\r\n', body)
+        self.assertIn(b'filename="bild.png"', body)
+
+
+class MapImageTests(unittest.TestCase):
+    def test_person_marker_lands_on_its_map_point(self):
+        import numpy as np
+        from rosmaster_assist.mapping import map_image
+        from rosmaster_assist.mapping.occ_map import OccupancyMap
+
+        grid = np.zeros((40, 60), np.int8)
+        occ_map = OccupancyMap(grid, 0.05, (0.0, 0.0))
+        captured = {}
+        with patch.object(map_image, "encode_png", side_effect=lambda image: captured.setdefault("img", image)):
+            map_image.render_png(occ_map, person=(1.0, 0.5))
+        image = captured["img"]
+        scale = image.shape[1] // 60
+        # x = 1.0 m -> column 20 cells, y = 0.5 m -> 10 cells up from the bottom
+        row = image.shape[0] - 1 - int(0.5 / 0.05 * scale)
+        column = int(1.0 / 0.05 * scale)
+        self.assertEqual(tuple(image[row, column]), map_image._PERSON)
+
+    def test_png_has_scaled_size_and_valid_crc(self):
+        import struct
+        import zlib
+        import numpy as np
+        from rosmaster_assist.mapping.map_image import render_png
+        from rosmaster_assist.mapping.occ_map import OccupancyMap
+
+        grid = np.full((40, 60), -1, np.int8)
+        grid[5:35, 5:55] = 0
+        grid[5, 5:55] = 100
+        occ_map = OccupancyMap(grid, 0.05, (-1.0, -1.0))
+        png = render_png(occ_map, pose=(0.0, 0.0, 1.0), trail=[[0, 0], [0.3, 0.2]], start=(0, 0, 0))
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        width, height = struct.unpack(">II", png[16:24])
+        scale = min(telegram.config.MAP_IMAGE_MAX_SCALE, telegram.config.MAP_IMAGE_TARGET_PX // 60)
+        self.assertEqual((width, height), (60 * scale, 40 * scale))
+        # every chunk checksum must match, otherwise telegram rejects the file
+        offset = 8
+        while offset < len(png):
+            length = struct.unpack(">I", png[offset:offset + 4])[0]
+            kind_and_data = png[offset + 4:offset + 8 + length]
+            crc = struct.unpack(">I", png[offset + 8 + length:offset + 12 + length])[0]
+            self.assertEqual(zlib.crc32(kind_and_data), crc)
+            offset += 12 + length
 
 
 if __name__ == "__main__":

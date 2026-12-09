@@ -158,43 +158,44 @@ Right after connecting, the robot sends on its own, in this order:
 
 ### To the robot
 
-| `type`              | Fields                                                                                                          | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Response                                                                                                                                                       |
-| ------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `drive`             | `vx`, `vy`, `omega` (numbers, missing = 0)                                                                      | Drive. See rules 1, 3, 4. Cancels a running homing as soon as a value is ≠ 0; zero commands are ignored during homing.                                                                                                                                                                                                                                                                                                                                          | none; `error` for invalid values                                                                                                                               |
-| `stop`              | –                                                                                                               | Stop immediately; cancel homing, autonomous driving and interaction.                                                                                                                                                                                                                                                                                                                                                                                            | none                                                                                                                                                           |
-| `explore`           | –                                                                                                               | Start autonomous driving (see below). Needs the lidar; cancels homing.                                                                                                                                                                                                                                                                                                                                                                                          | `alert` to all; without lidar `alert` (warning)                                                                                                                |
-| `explore_stop`      | –                                                                                                               | End autonomous driving and stop.                                                                                                                                                                                                                                                                                                                                                                                                                                | `alert` to all                                                                                                                                                 |
-| `move`              | `richtung`: `"vor"` (forward) / `"zurueck"` (back) / `"links"` (left) / `"rechts"` (right), `meter` (0 < m ≤ 5) | Drive exactly this far; left/right strafes sideways (see "Precise drive commands in detail"). Needs the lidar; cancels homing, autonomous driving and interaction. Cancel with `stop` or a drive input ≠ 0.                                                                                                                                                                                                                                                     | `alert` to all, at the end an `alert` with the result (warning if not achieved); otherwise `alert` (warning)                                                   |
-| `turn`              | `grad` (+ = left, − = right, magnitude 1–720)                                                                   | Turn on the spot by exactly this angle (degrees). Otherwise like `move`.                                                                                                                                                                                                                                                                                                                                                                                        | like `move`                                                                                                                                                    |
-| `home`              | –                                                                                                               | Drive back to the start point autonomously (see below). With a map and a confident pose in it: along a planned path to the map's origin.                                                                                                                                                                                                                                                                                                                        | `alert` to all                                                                                                                                                 |
-| `home_cancel`       | –                                                                                                               | Cancel homing and stop.                                                                                                                                                                                                                                                                                                                                                                                                                                         | `alert` to all                                                                                                                                                 |
-| `goto`              | `x`, `y` (m in the map frame), `winkel` (degrees, optional: heading at the goal)                                | Drive to this point of the map, along a planned path around walls (new 04.11., see "Using the map" under Mapping). Needs a map and a confident pose in it; cancels other drives. Technically runs as homing with a goal: `state.homing` is `true`; `stop`, `home_cancel` and drive inputs end it.                                                                                                                                                               | `alert` to all; without map/pose `alert` (warning) with reason                                                                                                 |
-| `goto_cancel`       | –                                                                                                               | Cancel the goal drive and stop (like `home_cancel`).                                                                                                                                                                                                                                                                                                                                                                                                            | –                                                                                                                                                              |
-| `map_pose`          | `x`, `y` (m), `winkel` (degrees, optional)                                                                      | "I am here": localization searches for the robot's pose around this point (narrower with `winkel`). For the case where it does not find itself after loading a map.                                                                                                                                                                                                                                                                                             | `alert` (info); without map `alert` (warning)                                                                                                                  |
-| `map_load`          | `name` (saved map)                                                                                              | Load a saved map to drive in it. Localization then searches for the pose at the map's origin. Not during mapping. With always-on mapping (new 05.11.) the loaded map becomes the main map and keeps growing; the pose is searched at its last saved pose first.                                                                                                                                                                                                 | `alert` (info/warning)                                                                                                                                         |
-| `mission_start`     | –                                                                                                               | „Missionsstart hier“ (new 05.11.): the current pose becomes the anchor `mission` in the main map; the way back leads here. Needs a confident pose in the main map.                                                                                                                                                                                                                                                                                              | `alert` (info); otherwise `alert` (warning) with reason                                                                                                        |
-| `return`            | `ziel`: `"mission"` (default) / `"home"`                                                                        | Drive back to the mission start (or the map's origin) along the trail driven (see "Way back" under Mapping). Runs as homing with a goal (`state.homing` is `true`, `state.karte.fahrt.art` is `"zurueck"`); cancel with `goto_cancel`, `stop` or a drive input.                                                                                                                                                                                                 | `alert` (info); otherwise `alert` (warning) with reason                                                                                                        |
-| `map_live`          | `aktiv` (bool)                                                                                                  | Always-on mapping on/off. Off: the map stays as it is, the pose is still tracked. On: it confirms the pose first, then writes again.                                                                                                                                                                                                                                                                                                                            | `alert` (info/warning)                                                                                                                                         |
-| `interaction_start` | –                                                                                                               | Interaction mode on: the robot waits for hand signals (see "Interaction in detail"). Needs lidar and pose detection; cancels homing and autonomous driving.                                                                                                                                                                                                                                                                                                     | `alert` to all; otherwise `alert` (warning)                                                                                                                    |
-| `interaction_stop`  | –                                                                                                               | Interaction mode off and stop.                                                                                                                                                                                                                                                                                                                                                                                                                                  | `alert` to all                                                                                                                                                 |
-| `follow`            | `ziel_id` (optional, number)                                                                                    | "Follow me" without a gesture. Turns interaction mode on if needed. It follows the person in view, the largest one if there are several. `ziel_id` (the `id` from `/interaktion/pose`) makes that person the starting target; the app no longer sends it since 04.11., an unknown ID is ignored.                                                                                                                                                                | `alert` to all                                                                                                                                                 |
-| `follow_pause`      | –                                                                                                               | Stop, the target stays remembered (new 03.11.). Only in `folgen`, `herkommen`, `weggehen`, `sucht`.                                                                                                                                                                                                                                                                                                                                                             | –                                                                                                                                                              |
-| `follow_resume`     | –                                                                                                               | After `follow_pause`, continue to the same target.                                                                                                                                                                                                                                                                                                                                                                                                              | –                                                                                                                                                              |
-| `follow_stop`       | –                                                                                                               | End following, stop, release the target; interaction mode stays on.                                                                                                                                                                                                                                                                                                                                                                                             | `alert` to all                                                                                                                                                 |
-| `record_save`       | `notiz` (string, optional, at most 200 characters; a note)                                                      | Save the last minute of the drive recorder to a file (new 03.11., see "Drive recorder" under HTTP). Does not drive.                                                                                                                                                                                                                                                                                                                                             | `alert` (info) „Fahrt gespeichert: <name>“ (drive saved); when disabled `alert` (warning)                                                                      |
-| `say`               | `text` (string, at most 300 characters), `vorrang` (bool, optional)                                             | Speak through the loudspeaker (see "Voice in detail"). `vorrang: true` (priority) interrupts the current sentence and clears the queue.                                                                                                                                                                                                                                                                                                                         | none; without `text` `error`, without loudspeaker/synthesis `alert` (warning)                                                                                  |
-| `say_stop`          | –                                                                                                               | Go silent immediately, clear the queue.                                                                                                                                                                                                                                                                                                                                                                                                                         | none                                                                                                                                                           |
-| `speech`            | `text` (string)                                                                                                 | Treat the text as if it had been spoken into the microphone (see "Speech commands in detail"). For trying things out without a microphone and in `--mock`.                                                                                                                                                                                                                                                                                                      | `alert` „Sprachbefehl: …“ to all if a command was recognized; otherwise `alert` (info) „Kein Befehl erkannt …“ (no command recognized); without `text` `error` |
-| `set_home`          | –                                                                                                               | The current position becomes the new start point (0, 0, 0°), the lidar reference is re-recorded. With a map and a confident pose, the position also becomes the map's origin (and is remembered in its file).                                                                                                                                                                                                                                                   | `alert` to all                                                                                                                                                 |
-| `collision`         | `enabled` (bool, optional), `distance` (m, optional)                                                            | Collision avoidance on/off, minimum distance. `distance` is clamped to 0.15–1.5 m.                                                                                                                                                                                                                                                                                                                                                                              | `collision` to all                                                                                                                                             |
-| `health_check`      | `x`, `y` (m in the odometry frame like homing, not the map frame; optional: both or neither)                    | Healthbot check (new 05.11., see "Healthbot" under HTTP): drive to the spot, look at the person, address them, nudge them if they do not answer, call for help. Without `x`/`y` it checks a person near the robot. **Drives and nudges, only on the floor.** Cancels homing, autonomous driving, interaction and precise drive commands. Any drive input ≠ 0, `stop`, `move`/`turn`, `explore`, `home`, `interaction_start` or a voice „Robi stopp“ cancels it. | `alert` to all; otherwise `alert` (warning) with reason                                                                                                        |
-| `health_stop`       | –                                                                                                               | Cancel the check, stop alarm music, stop.                                                                                                                                                                                                                                                                                                                                                                                                                       | none                                                                                                                                                           |
-| `health_wache`      | `an` (bool)                                                                                                     | Watch: look out for a lying person on its own and then start a check. Does not drive off as long as nobody is seen.                                                                                                                                                                                                                                                                                                                                             | none; `alert` (warning) if not possible                                                                                                                        |
-| `beep`              | `ms` (int, default 100)                                                                                         | Buzzer.                                                                                                                                                                                                                                                                                                                                                                                                                                                         | none                                                                                                                                                           |
-| `vitals`            | `bpm` (number/null), `motion` (bool/null)                                                                       | Readings from the ESP32, relayed to all.                                                                                                                                                                                                                                                                                                                                                                                                                        | `vitals` to all                                                                                                                                                |
-| `box`               | `action`: `"open"` / `"close"`                                                                                  | Not built yet.                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `alert` „Box ist noch nicht angebaut“ (box not attached yet)                                                                                                   |
-| `camera_tilt`       | `winkel` (degrees, 0 = horizontal, + = up) or `schritt` (tilt by this much), and/or `auto` (`true`/`false`)     | Tilt the person camera (C270) with its servo (new 18.11., see "Camera tilt in detail"). `winkel`/`schritt` switch auto off.                                                                                                                                                                                                                                                                                                                                     | without servo `alert` (warning); without any field or with a non-number `error`                                                                                |
-| `ping`              | –                                                                                                               | Check the connection.                                                                                                                                                                                                                                                                                                                                                                                                                                           | `pong`                                                                                                                                                         |
+| `type`              | Fields                                                                                                          | Effect                                                                                                                                                                                                                                                                                            | Response                                                                                                                                                       |
+| ------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `drive`             | `vx`, `vy`, `omega` (numbers, missing = 0)                                                                      | Drive. See rules 1, 3, 4. Cancels a running homing as soon as a value is ≠ 0; zero commands are ignored during homing.                                                                                                                                                                            | none; `error` for invalid values                                                                                                                               |
+| `stop`              | –                                                                                                               | Stop immediately; cancel homing, autonomous driving and interaction.                                                                                                                                                                                                                              | none                                                                                                                                                           |
+| `explore`           | –                                                                                                               | Start autonomous driving (see below). Needs the lidar; cancels homing.                                                                                                                                                                                                                            | `alert` to all; without lidar `alert` (warning)                                                                                                                |
+| `explore_stop`      | –                                                                                                               | End autonomous driving and stop.                                                                                                                                                                                                                                                                  | `alert` to all                                                                                                                                                 |
+| `move`              | `richtung`: `"vor"` (forward) / `"zurueck"` (back) / `"links"` (left) / `"rechts"` (right), `meter` (0 < m ≤ 5) | Drive exactly this far; left/right strafes sideways (see "Precise drive commands in detail"). Needs the lidar; cancels homing, autonomous driving and interaction. Cancel with `stop` or a drive input ≠ 0.                                                                                       | `alert` to all, at the end an `alert` with the result (warning if not achieved); otherwise `alert` (warning)                                                   |
+| `turn`              | `grad` (+ = left, − = right, magnitude 1–720)                                                                   | Turn on the spot by exactly this angle (degrees). Otherwise like `move`.                                                                                                                                                                                                                          | like `move`                                                                                                                                                    |
+| `home`              | –                                                                                                               | Drive back to the start point autonomously (see below). With a map and a confident pose in it: along a planned path to the map's origin.                                                                                                                                                          | `alert` to all                                                                                                                                                 |
+| `home_cancel`       | –                                                                                                               | Cancel homing and stop.                                                                                                                                                                                                                                                                           | `alert` to all                                                                                                                                                 |
+| `goto`              | `x`, `y` (m in the map frame), `winkel` (degrees, optional: heading at the goal)                                | Drive to this point of the map, along a planned path around walls (new 04.11., see "Using the map" under Mapping). Needs a map and a confident pose in it; cancels other drives. Technically runs as homing with a goal: `state.homing` is `true`; `stop`, `home_cancel` and drive inputs end it. | `alert` to all; without map/pose `alert` (warning) with reason                                                                                                 |
+| `goto_cancel`       | –                                                                                                               | Cancel the goal drive and stop (like `home_cancel`).                                                                                                                                                                                                                                              | –                                                                                                                                                              |
+| `map_pose`          | `x`, `y` (m), `winkel` (degrees, optional)                                                                      | "I am here": localization searches for the robot's pose around this point (narrower with `winkel`). For the case where it does not find itself after loading a map.                                                                                                                               | `alert` (info); without map `alert` (warning)                                                                                                                  |
+| `map_load`          | `name` (saved map)                                                                                              | Load a saved map to drive in it. Localization then searches for the pose at the map's origin. Not during mapping. With always-on mapping (new 05.11.) the loaded map becomes the main map and keeps growing; the pose is searched at its last saved pose first.                                   | `alert` (info/warning)                                                                                                                                         |
+| `mission_start`     | –                                                                                                               | „Missionsstart hier“ (new 05.11.): the current pose becomes the anchor `mission` in the main map; the way back leads here. Needs a confident pose in the main map.                                                                                                                                | `alert` (info); otherwise `alert` (warning) with reason                                                                                                        |
+| `return`            | `ziel`: `"mission"` (default) / `"home"`                                                                        | Drive back to the mission start (or the map's origin) along the trail driven (see "Way back" under Mapping). Runs as homing with a goal (`state.homing` is `true`, `state.karte.fahrt.art` is `"zurueck"`); cancel with `goto_cancel`, `stop` or a drive input.                                   | `alert` (info); otherwise `alert` (warning) with reason                                                                                                        |
+| `map_live`          | `aktiv` (bool)                                                                                                  | Always-on mapping on/off. Off: the map stays as it is, the pose is still tracked. On: it confirms the pose first, then writes again.                                                                                                                                                              | `alert` (info/warning)                                                                                                                                         |
+| `interaction_start` | –                                                                                                               | Interaction mode on: the robot waits for hand signals (see "Interaction in detail"). Needs lidar and pose detection; cancels homing and autonomous driving.                                                                                                                                       | `alert` to all; otherwise `alert` (warning)                                                                                                                    |
+| `interaction_stop`  | –                                                                                                               | Interaction mode off and stop.                                                                                                                                                                                                                                                                    | `alert` to all                                                                                                                                                 |
+| `follow`            | `ziel_id` (optional, number)                                                                                    | "Follow me" without a gesture. Turns interaction mode on if needed. It follows the person in view, the largest one if there are several. `ziel_id` (the `id` from `/interaktion/pose`) makes that person the starting target; the app no longer sends it since 04.11., an unknown ID is ignored.  | `alert` to all                                                                                                                                                 |
+| `follow_pause`      | –                                                                                                               | Stop, the target stays remembered (new 03.11.). Only in `folgen`, `herkommen`, `weggehen`, `sucht`.                                                                                                                                                                                               | –                                                                                                                                                              |
+| `follow_resume`     | –                                                                                                               | After `follow_pause`, continue to the same target.                                                                                                                                                                                                                                                | –                                                                                                                                                              |
+| `follow_stop`       | –                                                                                                               | End following, stop, release the target; interaction mode stays on.                                                                                                                                                                                                                               | `alert` to all                                                                                                                                                 |
+| `record_save`       | `notiz` (string, optional, at most 200 characters; a note)                                                      | Save the last minute of the drive recorder to a file (new 03.11., see "Drive recorder" under HTTP). Does not drive.                                                                                                                                                                               | `alert` (info) „Fahrt gespeichert: <name>“ (drive saved); when disabled `alert` (warning)                                                                      |
+| `say`               | `text` (string, at most 300 characters), `vorrang` (bool, optional)                                             | Speak through the loudspeaker (see "Voice in detail"). `vorrang: true` (priority) interrupts the current sentence and clears the queue.                                                                                                                                                           | none; without `text` `error`, without loudspeaker/synthesis `alert` (warning)                                                                                  |
+| `say_stop`          | –                                                                                                               | Go silent immediately, clear the queue.                                                                                                                                                                                                                                                           | none                                                                                                                                                           |
+| `speech`            | `text` (string)                                                                                                 | Treat the text as if it had been spoken into the microphone (see "Speech commands in detail"). For trying things out without a microphone and in `--mock`.                                                                                                                                        | `alert` „Sprachbefehl: …“ to all if a command was recognized; otherwise `alert` (info) „Kein Befehl erkannt …“ (no command recognized); without `text` `error` |
+| `set_home`          | –                                                                                                               | The current position becomes the new start point (0, 0, 0°), the lidar reference is re-recorded. With a map and a confident pose, the position also becomes the map's origin (and is remembered in its file).                                                                                     | `alert` to all                                                                                                                                                 |
+| `collision`         | `enabled` (bool, optional), `distance` (m, optional)                                                            | Collision avoidance on/off, minimum distance. `distance` is clamped to 0.15–1.5 m.                                                                                                                                                                                                                | `collision` to all                                                                                                                                             |
+| `health_check` | `x`, `y` (m in the odometry frame like homing; optional: both or neither); `rahmen` optional: `"odom"` (default) or `"karte"` (new 23.11.: x/y in the map frame, needs a confident map pose; drives by map and only checks a person within `HEALTH_AREA_RADIUS_M` of the point) | Healthbot check (new 05.11., see "Healthbot" under HTTP): drive to the spot, look at the person, address them, nudge them if they do not answer, call for help. Without `x`/`y` it checks a person near the robot. **Drives and nudges, only on the floor.** Cancels homing, autonomous driving, interaction and precise drive commands. Any drive input ≠ 0, `stop`, `move`/`turn`, `explore`, `home`, `interaction_start` or a voice „Robi stopp“ cancels it. | `alert` to all; otherwise `alert` (warning) with reason |
+| `health_stop` | – | Cancel the check, stop alarm music, stop. | none |
+| `health_wache` | `an` (bool) | Watch: look out for a lying person on its own and then start a check. Does not drive off as long as nobody is seen. | none; `alert` (warning) if not possible |
+| `sturz_wache` | `an` (bool) | Fall watch (new 03.12., see "Fall detection (wifi CSI)" under HTTP): on a new alarm of the fall detection pi the healthbot drives into the set room (map point) and checks. Needs a room. Off after every server start. | `alert` (info) to all; `alert` (warning) without a room |
+| `beep`              | `ms` (int, default 100)                                                                                         | Buzzer.                                                                                                                                                                                                                                                                                           | none                                                                                                                                                           |
+| `vitals`            | `bpm` (number/null), `motion` (bool/null)                                                                       | Readings from the ESP32, relayed to all.                                                                                                                                                                                                                                                          | `vitals` to all                                                                                                                                                |
+| `box`               | `action`: `"open"` / `"close"`                                                                                  | Not built yet.                                                                                                                                                                                                                                                                                    | `alert` „Box ist noch nicht angebaut“ (box not attached yet)                                                                                                   |
+| `camera_tilt`       | `winkel` (degrees, 0 = horizontal, + = up) or `schritt` (tilt by this much), and/or `auto` (`true`/`false`)     | Tilt the person camera (C270) with its servo (new 18.11., see "Camera tilt in detail"). `winkel`/`schritt` switch auto off.                                                                                                                                                                       | without servo `alert` (warning); without any field or with a non-number `error`                                                                                |
+| `ping`              | –                                                                                                               | Check the connection.                                                                                                                                                                                                                                                                             | `pong`                                                                                                                                                         |
 
 An unknown `type` returns `{"type": "error", "text": "Unbekannter Nachrichtentyp: …"}`.
 
@@ -284,7 +285,8 @@ it only turns.
 | `interaktion`          | interaction mode (hand signals, following), see "Interaction in detail". Missing on older servers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `stimme`               | voice output: `verfuegbar` (sound comes out), `spricht` (speaking a sentence right now), `text` (last sentence spoken, or `null`). See "Voice in detail". Missing on older servers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `sprache`              | speech commands: `verfuegbar` (microphone and model ready), `geweckt` (awake: „Robi“ was just said on its own, the next sentence needs no name), `gehoert` (last sentence understood, or `null`), `befehl` (recognized command, for a few seconds, otherwise `null`), `pause` (why the microphone is deliberately closed right now, e.g. „Mapping läuft“; then `verfuegbar` is `false`, otherwise `null`). See "Speech commands in detail". Missing on older servers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `healthbot`            | Healthbot short form (new 05.11.): `aktiv`, `zustand` (state: `bereit`, `anfahrt`, `gesamtbild`, `ansprechen`, `anstupsen`, `nachfrage`, `hilfe`, `ansprechbar`, `unauffaellig`, `keine_person`, `abgebrochen`), `schritt` (current step as text), `alarm`, `wache` (watch on). Everything else in `GET /healthbot/status`. Missing on older servers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `healthbot` | Healthbot short form (new 05.11.): `aktiv`, `zustand` (state: `bereit`, `anfahrt`, `gesamtbild`, `ansprechen`, `anstupsen`, `nachfrage`, `hilfe`, `hilfe_suchen`, `hinfuehren`, `ansprechbar`, `unauffaellig`, `keine_person`, `abgebrochen`), `schritt` (current step as text), `alarm`, `wache` (watch on). Everything else in `GET /healthbot/status`. Missing on older servers. |
+| `sturz`                | Fall detection link (new 03.12.), always present: `aktiv` (fall watch on), `verbunden` (detector answers), `raum` (name or null), `alarm` (detector has a latched alarm), `konfidenz` (current fall probability 0–1), `aktivitaet` (detector class: `empty`/`still`/`walking`/`movement`/`sitting`/`lying`/`fall`), `letzter` (`{id, zeit, reaktion}` of the last alarm or null). Details under `GET /sturz/status`. |
 | `kamera_neigung`       | Tilt servo of the person camera (new 18.11.), only present when `CAMERA_TILT_ENABLED`: `verfuegbar`, `winkel` (current tilt, degrees, + = up), `ziel` (where it is moving to), `auto`, `min`/`max` (range), `verfolgt` (auto is keeping a person in the frame right now).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `karte`                | Only present when a map exists (new 04.11.): `name` (saved map, `null` for the live map during mapping), `live`, `pose` (pose **in the map frame**, not to be confused with `pose` above in the odometry frame; `null` while unknown), `sicher` (confident; `goto` only works then), `text`, `fahrt` (running or last map-based drive: `art` (kind) `"heim"` (home) / `"ziel"` (goal) / `"zurueck"` (way back, new 05.11.), `ziel` (goal), `rest_m` (remaining distance), `grund` (reason), `wartet` (new 05.11.: „wartet auf Ortung“ while it stands and searches for its pose, otherwise `null`), `vermutet` (new 05.11.: `true` while it follows a guessed path through the unknown, see "Guessed paths")). New 05.11.: `kartieren` (always-on mapping: `aktiv`, `zustand` `"integriert"` (writing) / `"bestaetigt"` (confirming the pose) / `"eingefroren"` (frozen, the map does not change) / `"pausiert"` (paused) / `"start"` (no map yet, founding one at standstill) / `"aus"` (off), `grund` (German reason); `null` when switched off), `mission` (anchor `[x, y, radians]` or `null`), `spur_m` (trail length in m since the mission start, else in total). See "Using the map" under Mapping. |
 
@@ -374,13 +376,16 @@ avoids everything the lidar sees. Values in `config.py` (`EXPLORE_*`):
 - **Stuck detection:** if it is commanded to drive but the board reports
   hardly any speed, or the lidar picture all around does not change over
   `EXPLORE_STUCK_S` (1.5 s), it unsticks itself the same way.
-- **Depth camera (since 04.11.):** during every autonomous drive the depth
-  channel of the Orbbec Astra runs as well. Anything standing between 4 and
+- **Depth camera (since 04.11.):** while exploring, mapping and (since
+  01.12., `NAV_USE_DEPTH`) on every drive to a goal or home, including the
+  healthbot's drives, the depth channel of the Orbbec Astra runs as well
+  (following and interaction still drive on the lidar and the drive guard). Anything standing between 4 and
   40 cm above the floor (chair legs, table edges, boxes below the lidar
   plane) becomes obstacle points. The Astra only measures from ~0.6 m.
   Therefore an **obstacle memory** remembers the points and updates them
   with the robot's own motion until it has passed (`DEPTH_MEMORY_S`, 30 s).
-  Avoidance, mapping drive and drive guard see them like lidar points.
+  Avoidance, mapping drive, the detour and path follower of drives to a
+  goal or home, and the drive guard see them like lidar points.
   Without the camera or in the simulation, only this addition is missing.
 - **Progress watch (since 04.11., both modes):** every 0.5 s it compares
   the motion the watchdog sent to the motors over the last ~2 s with the
@@ -389,6 +394,14 @@ avoids everything the lidar sees. Values in `config.py` (`EXPLORE_*`):
   obstacle** at that spot (expires after `PROGRESS_PHANTOM_S`, 30 s) and
   unsticks itself away from the obstacle. If the surroundings are ambiguous
   for matching (long corridor), it makes no judgment.
+- **Stuck on a drive to a goal or home (since 01.12.):** the same progress
+  watch runs there. After `NAV_STUCK_VERDICTS` (2) verdicts in a row, about
+  4 s without progress, it places the phantom, backs off ~30 cm
+  (`NAV_UNSTICK_S`, `NAV_UNSTICK_SPEED`) diagonally to the side where there
+  is room, alternating sides, and tries another way: by map it marks the
+  spot as blocked and plans around it, without a map the detour picks
+  another direction; if the detour then finds no way it moves aside again.
+  After `NAV_STUCK_MAX_TRIES` (6) tries the drive ends with „festgefahren“.
 - Only after `EXPLORE_UNSTICK_MAX` (3) consecutive failed unstick attempts
   does the drive end with „festgefahren“ (stuck). During mapping the
   attempts are reset when none was needed for `PROGRESS_RECOVERED_S` (15 s).
@@ -1168,21 +1181,37 @@ The server also polls Telegram for commands. It accepts commands only from
 | `/help`                | show the available commands                                                     |
 | `/status`              | report connection, active robot behavior, music and Telegram notification state |
 | `/photo`               | send the latest image from the default camera                                   |
+| `/map`                 | send the loaded map (main or live) as a png with start and robot position       |
 | `/pause`               | stop sending automatic Telegram status notifications                            |
 | `/resume`              | resume automatic Telegram status notifications                                  |
 | `/stop`                | execute the existing immediate-stop behavior                                    |
+| `/follow`              | start following the person in the frame (alias `/follow_start`)                 |
 | `/follow_pause`        | pause following and keep the target remembered                                  |
 | `/follow_resume`       | continue following the remembered target                                        |
 | `/follow_stop`         | stop following and release the target                                           |
 | `/play <YouTube-Link>` | play a YouTube link through MUKKE                                               |
-| `/music_pause`         | toggle MUKKE pause                                                              |
+| `/music_pause`         | pause MUKKE                                                                     |
+| `/music_resume`        | continue paused MUKKE                                                           |
 | `/music_stop`          | stop MUKKE                                                                      |
 | `/music_status`        | report the current MUKKE state                                                  |
 
 `/pause` and `/resume` affect Telegram notification delivery only. They do
 not stop motors or change an active drive. `/stop` remains the real emergency
 stop. `/photo` returns a Telegram photo when the default camera has a frame;
-otherwise it returns „Noch kein aktuelles Kamerabild“.
+otherwise it returns „Noch kein aktuelles Kamerabild“. `/map` renders the
+currently loaded occupancy map with `mapping/map_image.py` (x right, y up;
+green start, blue robot) and answers „Es ist keine
+Karte geladen.“ when there is none. `/follow` needs lidar and pose
+detection, like the `follow` WebSocket command it uses.
+
+When the healthbot decides a person needs help, it sends a Telegram report
+instead of the bare emergency alert (the alert still reaches the web app):
+reason, room (the fall detector's room when the person lies within
+`TELEGRAM_HELP_ROOM_RADIUS_M` of it), position on the map, flagged signs,
+verdict, trigger, time and what the robot does next. If a map is loaded, a
+png of it follows with the person as a large red dot and the robot as a
+blue dot. Both respect `/pause`. The report comes from `Healthbot.on_help(info)`,
+which the server sets.
 
 Setup on the Pi:
 
@@ -1354,6 +1383,7 @@ User interface: `GET /map`.
 | `POST /api/mapping/ziel`                   | drive to a point, body `{"x": 2.5, "y": -1.0, "winkel": 90}` (`winkel` optional); 409 with reason if not possible                                                                                                                                                                                                                                                                                                                                           |
 | `POST /api/mapping/ziel/stop`              | cancel the goal drive                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `POST /api/mapping/pose`                   | "I am here", body as for `ziel`: search for the pose there                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `POST /api/mapping/person` | healthbot check at a point on the map (new 23.11.), body `{"x": 2.5, "y": -1.0}`: same checks as `ziel`, then `health_check` with `rahmen: "karte"`; 409 with reason if not possible (also „Healthbot prüft schon“). `POST /api/mapping/ziel/stop` also cancels it |
 | `GET /api/mapping/live`                    | always-on mapping in detail (new 05.11., see "Always-on mapping")                                                                                                                                                                                                                                                                                                                                                                                           |
 | `POST /api/mapping/live`                   | on/off, body `{"aktiv": false}`; returns the same as `GET`                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `POST /api/mapping/mission/start`          | „Missionsstart hier“; 409 with reason without a confident pose in the main map                                                                                                                                                                                                                                                                                                                                                                              |
@@ -1596,7 +1626,9 @@ its `neigung` too.
 **Using the map (new 04.11.).** When a map exists, the robot knows where it
 is in it. During mapping this applies immediately; afterwards (mapping
 stopped) the map and the pose are kept, so it can drive in it right away. A
-saved map is loaded with `POST /api/mapping/laden` or `map_load`; it then
+saved map is loaded with `POST /api/mapping/laden` or `map_load` (on the
+`/map` page: the dropdown under „Karte nutzen“, new 23.11.; it replaces the
+old list at the bottom and is locked during mapping); it then
 looks for its pose at the map's origin, and if it cannot find itself there,
 you show it with `POST /api/mapping/pose` or `map_pose` (on the `/map`
 page: „Hier stehe ich“, tap, drag for the heading). Localization matches the
@@ -1637,9 +1669,21 @@ same rotated by 180°); then it asks.
     "grund": null
   },
   "kartierfahrt": { "weg": [], "ziel": null },
-  "luecken": [[1.4, 1.85]]
+  "luecken": [[1.4, 1.85]],
+  "healthbot": {"aktiv": true, "zustand": "anfahrt", "schritt": "fährt zur gemeldeten Stelle",
+                "ziel": [2.5, -1.0], "radius_m": 1.5, "fahrt": {"aktiv": true, "weg": ["..."]},
+                "opfer": null, "suchpunkte": [], "suchpunkt": null,
+                "blickpunkte": [[2.5, 0.0, true]],
+                "personen": [{"x": 2.4, "y": -0.9, "haltung": "liegt", "liegt": true}]}
 }
 ```
+
+`healthbot` (since 24.11., all in the map frame, empty without a map
+check): `opfer` where the person on the floor lies once help is fetched,
+`suchpunkte` the helper search points and `suchpunkt` the index of the one
+it drives to, `blickpunkte` viewpoints around the spot as `[x, y, reached]`,
+`personen` the people the camera currently sees, placed by camera direction
+and lidar distance, with `haltung` (posture) and `liegt` (on the floor).
 
 `anteil` (share) is the fraction of lidar points that hit a wall of the
 map; below `NAV_MIN_SHARE` (0.45) a match does not count. `sicher`
@@ -1649,9 +1693,12 @@ count accepted/rejected matches. `spur` (trail) is the path driven (one
 point per 10 cm), `fahrt.weg` the planned path, `luecken` (frontiers) are the
 open transitions into the unknown (only while a `/map` page is open). The
 `/map` page shows all of this on the map and has the buttons „Hierhin
-fahren“ (drive here), „Hier stehe ich“ (I am here), „Zum Ausgangspunkt“ (to
-the origin) and „Fahrt abbrechen“ (cancel drive). Values: `NAV_*` in
-`config.py`.
+fahren“ (drive here), „Hier stehe ich“ (I am here), „Person prüfen“ (check
+a person, see "Healthbot"), „Zum Ausgangspunkt“ (to the origin) and „Fahrt
+abbrechen“ (cancel drive). `healthbot` is `null` without a healthbot; `ziel`
+and `fahrt` are only set for a check started in the map frame (`fahrt` is
+the healthbot's own drive, `fahrt` above stays the goal drive). Values:
+`NAV_*` in `config.py`.
 
 **Always-on mapping (new 05.11., E14).** Without a separate mapping mode the
 robot maps on every drive, into one **main map** (`LIVE_MAP_NAME` =
@@ -1769,7 +1816,250 @@ after a fixed 15 s.
 | `POST /healthbot/simulation` | only `--mock`: `{"szene": "liegt", "x": 2.0, "y": 0.5}` puts a simulated person into the scene (`x`/`y` optional). 400 with `fehler` for an unknown scene, 404 without mock.                                                                                                                                                                                                                                                                                                                                                                             |
 
 Every finished check (any outcome) is stored as a run like the tests below
-(`typ: "health"`), so it can be looked at later without the robot.
+(`typ: "health"`), so it can be looked at later without the robot. The
+record has `target_frame` (`"odom"`/`"karte"`); `ziel` in the status has
+`rahmen`.
+
+**Point on the map (new 23.11.).** On the `/map` page „🧍 Person prüfen“ and
+a tap on the map (`POST /api/mapping/person`) start a check in the map
+frame: it drives there by map (arrives early when blocked within
+`HEALTH_BLOCKED_ENOUGH_M`), turns towards the point and only picks a person
+whose position (lidar distance in their direction + map pose) lies within
+`HEALTH_AREA_RADIUS_M` of it; someone elsewhere in the room is ignored.
+Someone lying on the floor is below the lidar plane: from outside the area
+it is enough that the line of sight passes through it, and from inside the
+area (a check „here“) they count for the person search as soon as the
+camera sees them (the approach watch keeps the lidar check, so it does not
+stop for someone lying elsewhere in the room). The
+page draws the area and the drive. To address the person it turns until
+their face (keypoints nose/eyes) is centred for up to `HEALTH_FACE_S`, the
+camera tilt follows the person under check (eye contact) and holds still
+while it watches for movement. For nudging it aims at the legs (keypoints
+knees/ankles, `HEALTH_NUDGE_AT_LEGS`) and measures the distance there with
+the lidar (±`HEALTH_LEG_HALF_DEG`); without visible legs it nudges the body
+centre as before. It goes home by map.
+
+**Map choice on the healthbot page (new 23.11.).** A dropdown above the map
+on `GET /healthbot` offers „Ohne Karte (Odometrie)“, the map in use (or
+„Live-Karte“) and every saved map. Picking a saved map loads it
+(`POST /api/mapping/laden`). With a map chosen, the page draws the map
+pose (`state.karte.pose`), a tap sets a goal in the map frame and „Zum Ziel
+fahren & prüfen“ sends `health_check` with `rahmen: "karte"`; the button is
+locked while `karte.sicher` is false. Without a map it works as before in
+the odometry frame. A goal tapped in one frame is dropped when the frame
+changes.
+
+**Healthbot map drawn like `/map` (changed 24.11.).** The map on the
+healthbot page now uses the same drawing as `/map` (`webapp/mapview.js`):
+the whole occupancy grid from `GET /api/mapping/map`, x to the right, y up,
+the pose, start, healthbot area and drive from `GET /api/mapping/ortung`.
+A line above the map names what is shown („Angezeigt: Karte „…“ · Lage
+sicher“ or odometry without map). In the map frame a tap either sets the
+person's place or, with „Hier stehe ich“, the robot's pose
+(`POST /api/mapping/pose`). „Zum Ziel fahren & prüfen“ in the map frame posts
+`POST /api/mapping/person`, so the healthbot page and `/map` share the same
+checks and reasons. A WebSocket `health_check` with `rahmen: "karte"` also
+goes through these checks (`MapControl.check_person`), and drives by map use
+the breadcrumb corridor of goal drives; the way home leads back to where the
+check started.
+
+**After the robot test of 24.11.** Changes from the first test with people:
+
+- **Area search.** If nobody lying is seen from where the robot arrived
+  (person behind a table or sofa), it drives to up to
+  `HEALTH_VIEWPOINT_MAX` viewpoints on a circle of `HEALTH_VIEWPOINT_RADIUS_M`
+  around the spot (`HEALTH_VIEWPOINT_STEP_DEG` apart, each looked at for
+  `HEALTH_VIEWPOINT_SEARCH_S`). With a map, points too close to walls
+  (`HEALTH_VIEWPOINT_CLEARANCE_M`) are skipped. Only then does it look for
+  anyone at all, facing the spot again. The record lists them in `viewpoints`.
+- **Several people.** Of all people in the image the one on the floor is
+  chosen (`pick_patient`: lying before slumped before sitting before
+  standing, then the nearer one in the area), no longer the largest box.
+- **Nudging.** Whoever lies, is on the floor or sits slumped and does not
+  answer gets nudged. Closing in starts at `HEALTH_APPROACH_SPEED` (0.18 m/s)
+  and slows down within `HEALTH_APPROACH_SLOWDOWN_M`, never below
+  `HEALTH_APPROACH_MIN_SPEED` (the motors do not start at smaller values).
+- **Answers count.** The answer to „Geht es Ihnen gut?“ is interpreted:
+  words from `HEALTH_WORDS_WELL` („ja“, „mir geht es gut“, …) mean
+  responsive, words from `HEALTH_WORDS_UNWELL` („nein“, „schlecht“,
+  „Schmerzen“, „nicht gut“, …) raise the alarm without nudging
+  (`grund` „sagt, dass es ihr nicht gut geht“). Unwell words win. Someone on
+  the floor who says they are well is asked once more. The record has
+  `wellbeing_interpretation`, `posture`.
+- **Speaker dropouts.** A sentence that did not come out (USB reset) is said
+  once more; before a question it waits up to `HEALTH_AUDIO_WAIT_S` for the
+  speaker or microphone to come back.
+- **Drive lost.** When the drive connection drops during a check, the check
+  pauses (its time limits stand still). When the drive is back it stays
+  paused until lidar, pose frames and, driving by map, the map position are
+  back too (a USB hub reset takes them along), at most `HEALTH_RECOVER_S`,
+  then goes on where it was. A helper lost during the outage is first looked
+  for again on the spot; while leading it says `HEALTH_HELPER_RESUME_CALL`.
+  Drive back within `HEALTH_DRIVE_RECONNECT_S`: nothing else happens; later,
+  before the alarm the check is cancelled. Once a person needs help it is
+  never cancelled for this: it calls for help with music (emergency alert
+  „Antrieb ausgefallen“) and keeps waiting up to `HEALTH_HELP_DRIVE_WAIT_S`;
+  when the drive is back the music stops and it goes on fetching help,
+  otherwise it ends in `hilfe` with the music on. The record counts the
+  dropouts in `drive_losses`.
+- **Gentle stops while fetching help.** Planned stops in the helper search
+  brake along the watchdog ramp instead of cutting the motors, and short gaps
+  in the helper's detection are bridged by coasting (`HEALTH_HELPER_COAST_S`):
+  stop/go reset the USB hub and the board dropped off.
+- **Faster.** The healthbot's own drives (to the spot, viewpoints, home,
+  helper search) use `HEALTH_DRIVE_SPEED` (0.35 m/s, still capped by
+  `AUTONOMOUS_MAX_SPEED`); turning while searching uses `HEALTH_SEARCH_OMEGA`
+  0.5 rad/s. When someone is in the image who does not count yet and is not
+  clearly upright, it holds still for `HEALTH_SUSPECT_HOLD_S` and then turns
+  on at `HEALTH_SUSPECT_OMEGA_FACTOR` of that speed instead of sweeping past,
+  at most `HEALTH_SUSPECT_MAX_S` per search.
+- **Fetching help** (`HEALTH_FETCH_HELP`, on). After the alarm the state is
+  `hilfe_suchen`: the robot looks for an upright person at least
+  `HEALTH_HELPER_MIN_FROM_VICTIM_M` from the victim. It first turns on the
+  spot, then drives to search points across the mapped area
+  (`HEALTH_HELPER_POINT_SPACING_M`, `HEALTH_HELPER_POINTS_MAX`, each turned for
+  `HEALTH_HELPER_LOOK_S`), for at most `HEALTH_HELPER_SEARCH_S`. It drives up
+  to `HEALTH_HELPER_TALK_M` to the helper and says `HEALTH_HELPER_CALL`. Then
+  `hinfuehren`: it drives to the victim at `HEALTH_LEAD_SPEED` and checks
+  with the lidar behind it (`HEALTH_FOLLOW_MAX_M`, ±`HEALTH_FOLLOW_HALF_DEG`)
+  whether someone follows. Nobody behind for `HEALTH_FOLLOW_LOST_S`: it
+  stops, says `HEALTH_HELPER_WAIT_CALL` and waits up to `HEALTH_LEAD_WAIT_S`,
+  at most `HEALTH_LEAD_TRIES` times, then goes on alone. At the victim it
+  says `HEALTH_HELPER_ARRIVED`. Nobody found: `HEALTH_HELPER_NONE`, home and
+  alarm music as before. Without a map it turns on the spot and then looks
+  from where the check started (someone reported it from there). The
+  record has `helper` (`opfer`, `gefunden`, `gefolgt`).
+
+**Helper search away from the person (01.12.).** Anyone in the same room
+would have noticed the person on the floor already, so the helper search no
+longer starts there. With a map the search points are at least
+`HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M` (5 m) from the person, nearest first;
+a map without such points (a single room) falls back to
+`HEALTH_HELPER_POINT_FALLBACK_M` (2.5 m). Without a map it drives straight
+back to where the check started and looks around there; it only looks around
+on the spot when the check started there.
+
+**Robot test of 09.12.** A person found farther than `HEALTH_CLOSE_MAX_M`
+(1.6 m) is first approached to `HEALTH_CLOSE_TARGET_M` (1.1 m) before the
+observation (step „fährt näher heran“), keeping them centred, drive guard
+on, at most `HEALTH_CLOSE_MAX_S`. The distance is the smaller of the lidar
+and the size in the image (`HEALTH_SIZE_*`), since the lidar passes over
+someone lying.
+
+**Robot test of 07.12.** Follow-up fixes:
+
+- **Helper walking away.** Once it drives to a helper, only
+  `HEALTH_HELPER_DROP_FRAMES` (5) frames in a row of them lying give them up
+  (seen from behind the posture is often unclear). When lost it turns towards
+  the last bearing and looks for a helper candidate again in both cameras;
+  `HEALTH_HELPER_LOST_S` is 4 s.
+- **Search points in room middles.** Per grid cell `search.search_points`
+  takes the freest spot from a distance field (`search.room_field`) in which
+  unknown cells and the map edge count as walls. It needs
+  `HEALTH_HELPER_POINT_CLEARANCE_M` (1.0 m); narrow places fall back to
+  `HEALTH_HELPER_POINT_MIN_CLEARANCE_M` (0.6 m).
+- **Second camera.** `HEALTH_WIDE_CAMERA` (`"orientierung"`, the fixed Orbbec
+  colour camera, 66° against 45° of the C270; `None` = off) gets its own pose
+  detection on the shared Hailo, active only during a check (not in the
+  mock). Person search, approach watch and the helper search, confirmation
+  and chase use the tilt camera first and the wide one for people the tilt
+  camera does not see yet; the same person in both is tied by bearing
+  (`HEALTH_WIDE_MATCH_DEG`, 10°). Centred only in the wide camera for
+  `HEALTH_WIDE_TAKEOVER_S` (1.5 s): the check runs through the wide camera
+  and never mixes frames of both cameras. The status `kamera` then names the
+  wide camera. The tilt servo ignores wide-camera keypoints; suspects seen
+  only in the wide camera are turned towards.
+- **Only understood answers count.** `assessment.understood()` accepts
+  wellbeing/answer words or `HEALTH_WORDS_RESPONSE`; other text („nur
+  Unverständliches gehört“) is no answer, so scraps of nearby talk no longer
+  skip the nudging. A nudge reaction by voice needs an understood answer too;
+  a lying person who gives no clear answer to the follow-up is nudged before
+  the alarm.
+- **Localization after a jump.** A homing map drive ignores the lift alarm
+  while the map tracking is sure and its last scan was accepted, but not a
+  second alarm within `NAV_LIFT_TRUST_MAP_S` (5 s), which counts as really
+  lifted. The lost search around the prediction needs `NAV_LOST_MIN_SHARE`
+  (0.7); after `NAV_LOST_GLOBAL_AFTER` failed stages the radius grows by
+  `NAV_LOST_RADIUS_GROW` (×2) up to
+  `NAV_LOST_MAX_RADIUS_M` (3 m). The whole map is only searched with
+  `NAV_LOST_GLOBAL` (default `False`): a similar room elsewhere fits as well
+  (07.12.: a wrong pose at x=9.5).
+
+**Fourth robot test of 24.11.** Follow-up fixes:
+
+- **Stops before the reported spot.** The spot is where the person lies, so
+  the drive there is watched: it ends `HEALTH_SPOT_STANDOFF_M` (1.2 m) before
+  the spot (homing `last_reason` „kurz vor der Stelle“), or as soon as someone
+  lying in the spot's area is confirmed over `HEALTH_SPOT_CONFIRM_FRAMES`
+  frames within `HEALTH_SPOT_WATCH_M` of it („liegende Person in Sicht“).
+  Before, it drove onto the spot; when that lay just behind the person it
+  drove round them and into their legs.
+- **Wheel slip.** Odometry counts on when the wheels spin against a body. Now
+  the lidar checks it: if the wheels gained at least `HEALTH_SLIP_MIN_WAY_M`
+  within `HEALTH_SLIP_WINDOW_S` while the median distance ahead (points within
+  ±`HEALTH_SLIP_HALF_DEG`) shrank by less than `HEALTH_SLIP_RATIO` of that,
+  the robot is blocked. Closing in then ends („Räder drehen durch -- steht an
+  der Person“) and a nudge ends with `Kontakt`. Windows turning more than
+  `HEALTH_SLIP_MAX_TURN_DEG` do not count.
+- **Room to turn.** When no nudge brought a reaction, or it could not get
+  close, it backs off `HEALTH_HELP_BACK_M` (0.3 m) before looking for help.
+- **Search rounds.** The helper search repeats its points until
+  `HEALTH_HELPER_SEARCH_S` is up and calls `HEALTH_HELPER_ROUND_CALL` at the
+  start of each further round; the record's `helper` gets `runden`. Before,
+  it gave up after one round (18 s in the test).
+
+**Third robot test of 24.11.** Follow-up fixes:
+
+- **Nudge reaches the person.** `HEALTH_NUDGE_SPEED` is 0.09 m/s, above the
+  motor minimum `HEALTH_APPROACH_MIN_SPEED`; at 0.05 the wheels crept and
+  stalled, and the stall counted as `Kontakt` after 10–13 cm without touching
+  anyone. Contact now means: driving at full nudge speed while odometry gains
+  less than `HEALTH_NUDGE_STALL_M` within `HEALTH_NUDGE_CONTACT_S`. A command
+  the guard scaled below the motor minimum counts as the guard holding.
+  `HEALTH_NUDGE_MARGIN_M` 0 means the drive guard does not hold for obstacles
+  during the nudge at all; the depth is limited by odometry
+  (`HEALTH_NUDGE_DEPTH_M` past the measured air), time and the dead man's
+  switch.
+- **Helper search over larger distances.** Search points
+  `HEALTH_HELPER_POINT_SPACING_M` (5 m) apart, `HEALTH_HELPER_SEARCH_S` 180 s.
+  While driving to a search point it watches the camera: an upright person
+  confirmed over `HEALTH_HELPER_CONFIRM_FRAMES` frames ends the drive (homing
+  `last_reason` „Person unterwegs gesehen“). On spotting a helper it calls
+  `HEALTH_HELPER_HAIL` at once without stopping.
+- **Chase and call.** If the helper gets `HEALTH_HELPER_AWAY_M` further than
+  the nearest they have been, it follows at `HEALTH_HELPER_CHASE_SPEED` and
+  calls one of `HEALTH_HELPER_STOP_CALLS` every `HEALTH_HELPER_STOP_CALL_S`,
+  for up to `HEALTH_HELPER_CHASE_S`, until it is within `HEALTH_HELPER_TALK_M`;
+  then `HEALTH_HELPER_CALL` and leading as before. Out of sight it turns
+  towards where they were last seen and gives up after
+  `HEALTH_HELPER_LOST_S`. The record's `helper` gets `hinterher: true`.
+
+**Second robot test of 24.11.** Follow-up fixes:
+
+- **Helper is never the victim.** A helper must look upright (`sitzt`,
+  `steht`, `aufrecht`; an unclear posture does not count) in
+  `HEALTH_HELPER_CONFIRM_FRAMES` frames in a row, be at least
+  `HEALTH_HELPER_MIN_FROM_VICTIM_M` from the victim by lidar, and must not be
+  in the direction of the victim (within the angle a circle of
+  `HEALTH_HELPER_SIGHT_M` around the victim covers). With a map it first
+  drives away: search points closer than
+  `HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M` to the victim are left out.
+  Someone who stops looking upright while it drives up, or is lost for
+  `HEALTH_HELPER_LOST_S`,
+  is dropped and the search goes on (it used to stop doing anything).
+  Reaching the helper: `HEALTH_HELPER_TALK_M`, or the drive guard holding for
+  `HEALTH_HELPER_HOLD_S`, or `HEALTH_HELPER_APPROACH_S` passed.
+- **Nudging with missing scans.** While closing in, a missing or stale scan
+  no longer ends the approach: it goes on with the last distance minus the
+  way driven, for up to `HEALTH_APPROACH_BLIND_S`.
+- **Map drives.** A jump in the lidar picture (lift check) stops the drive,
+  searches the pose again and plans anew, up to `NAV_LIFT_PAUSES` times per
+  drive; before, fast driving or turning ended map drives. Healthbot goals in
+  or behind a wall move up to `HEALTH_GOAL_SNAP_M` to the nearest drivable
+  spot (`goal_snap_m` of homing, `snap_m` of `plan_path`).
+- **Battery.** Autonomous drives slow down (`AUTONOMOUS_BATTERY_FACTOR`) only
+  when the battery stays below `BATTERY_WARN_V` for `BATTERY_LOW_HOLD_S`; a
+  dip while the motors start no longer halves the speed.
 
 How "lying" is decided (since 23.11.): the person under check is tracked
 from frame to frame (a second person walking past does not take over). The
@@ -1777,31 +2067,91 @@ torso angle, the box shape and, for a body lying along the camera's line of
 sight, hips above the shoulders or a strongly shortened torso
 (`HEALTH_FORESHORTEN_RATIO`) count as lying. Over the observation all frames
 vote (`HEALTH_LYING_SHARE`); the `text` of the `liegend` sign then ends with
-„(in k von n Bildern liegend)“. The motion threshold scales with the size of
-the person in the image (`HEALTH_MOTIONLESS_REF_DIAG_PX`). The watch tolerates
+„(in k von n Bildern liegend)“. Motion is measured on the nose and the
+middles of the left/right keypoint pairs (the model often swaps left and
+right on someone lying), only on points with at least
+`HEALTH_MOTION_KP_MIN_CONF`, as the median distance from their median
+position (single outlier frames do not count), mean of the three most mobile
+points, against `HEALTH_MOTIONLESS_PX` (10 px). The threshold scales with the
+size of the person in the image (`HEALTH_MOTIONLESS_REF_DIAG_PX`). The watch tolerates
 the person being lost for up to `HEALTH_AUTO_GAP_S`.
 
-### Condition detection (page `/zustand`)
+### Fall detection (wifi CSI)
+
+A second Raspberry Pi with an ESP32-C5 detects falls from how the wifi signal
+passes through one room (channel state information); it runs its own HTTP
+server (port 8080, `GET /api/v1/fall`, see the API_DOKU of that project).
+The robot polls it every `FALL_LINK_POLL_S` (0.5 s, `health/fall_link.py`).
+There is one detector, so there is one room: a point on the main map set by
+hand in advance.
+
+On a **new** alarm (`active_alert.id` not seen before):
+
+- fall watch on and room set: the healthbot check starts at the room point
+  like `health_check` with `rahmen: "karte"` (source `"sturz"`), the alarm is
+  acknowledged at the detector (`POST /api/v1/fall/acknowledge`, `by`
+  `FALL_LINK_BY`) and an `alert` (emergency) goes to all;
+- the check does not start (no map, pose unknown, healthbot busy …):
+  `alert` (warning) with the reason, no acknowledgement; it is tried again
+  quietly every `FALL_LINK_RETRY_S` (3 s) as long as the detector still
+  reports the alarm, so a fall during another check is not lost;
+- fall watch off: `alert` (warning), the robot stays put.
+
+An alarm already latched at the first answer of the detector, or before the
+watch was switched on, is ignored: it is not a reason to drive off (the
+`alert` on switching the watch on says so). The watch
+is off after every server start. A detector that does not answer is shown as
+`verbunden: false` and polled again; the robot does not care otherwise.
+
+With `--mock` and no address the link simulates quiet values; `POST
+/sturz/test` then simulates a fall (latched `FALL_LINK_SIM_LATCH_S`).
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| GET | `/sturz/status` | – | `url`, `kamera_url` (MJPEG stream of the detector's room camera or null), `simulation`, `verbunden`, `fehler`, `aktiv`, `raum` (`{name, x, y}` map frame or null), `konfidenz`, `schwelle`, `aktivitaet`, `aktivitaet_text` (German), `klassen` (probability per class), `klassen_text` (German labels), `warm`, `alarm` (the detector's `active_alert` or null), `verlauf` (`[[seconds ago (negative), confidence], …]`, last `FALL_LINK_HISTORY_S`), `ereignisse` (last alarms, newest first: `id`, `zeit` (unix s), `konfidenz`, `test`, `reaktion`) |
+| POST | `/sturz/einstellungen` | `{"url": "http://10.42.0.80:8080" \| null, "raum": {"name", "x", "y"} \| null}`, both optional | status as above; 400 `{"fehler"}` if malformed. Kept in `FALL_LINK_STATE_PATH` (`~/.rosmaster/sturz.json`) |
+| POST | `/sturz/raum/hier` | `{"name": "Küche"}` (optional) | room point = current map pose; 409 if the pose is not confident |
+| POST | `/sturz/test` | – | triggers a test alarm at the detector (`POST /api/v1/fall/test-alert`) or in the simulation; 409 `{"fehler"}` if unreachable |
+
+The presentation (`/praesentation`, slide "Sturzerkennung") shows the curve,
+the classes and the room camera, has the fall watch switch, a test fall and a
+collapsed setup form; after an alarm that sends the robot it switches to the
+healthbot slide.
+
+### Condition detection (live view on `/healthbot`)
 
 Live view of the condition detection, without starting a check (new 23.11.):
 which detector delivers the person boxes, all people with their keypoints,
 "lying" for the tracked person per frame and as a vote over the last
-`CONDITION_VIEW_HISTORY_S`, its movement, the watch, the healthbot state and
-the last pose model comparison. Reached from the start page with the
-„Zustand“ button.
+`CONDITION_VIEW_HISTORY_S`, its posture, its movement, the watch, the
+healthbot state and the last pose model comparison. Since 24.11. it is part
+of the healthbot page (sections „Zustand live“, „Wache“, „Erkennung“,
+„Modellvergleich“, switch „Live-Erkennung“); the old page `/zustand` only
+redirects there.
 
-While the page asks, the pose detection runs (user `zustand-seite`, see
+While the page asks (switch on), the pose detection runs (user `zustand-seite`, see
 `PoseDetection.activate`); without a request for `CONDITION_VIEW_LEASE_S`
 the server switches it off again, so the Hailo is free.
 
-| Endpoint                  | Returns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /zustand`            | the page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `GET /zustand/status`     | `seite_aktiv`; `erkennung` (`personenboxen` = `PersonDetection` status with `verfahren`, `pose` = pose status, `modell` = HEF file name); `skelett` (keypoint pairs); `personen` (each `{box, kp, score, winkel, verfolgt, liegend}`, `liegend` is a sign as in `checks`); `zustand` (`liegend` this frame, `liegend_ueber_zeit` vote, `bewegung`, each a sign; `rumpfwinkel`, `bilder`, `zeitraum_s`, `schwellen`); `wache` (`{an, liegt_seit_s, noetig_s}`); `healthbot` (`aktiv`, `zustand`, `schritt`, `alarm`, `urteil`); `modellvergleich` (see below or `null`) |
-| `POST /zustand/benchmark` | stores a pose model comparison, sent by `scripts/bench_pose.py`: `{"bild": "...", "modelle": [{"modell": "yolov8s_pose_h10.hef", "hailo_ms": 12.3, ...}]}`, 1 to 8 models, only numbers and texts as values. The server adds `zeit` (Unix time) and keeps it in `CONDITION_BENCHMARK_FILE`. 400 with `fehler` if invalid.                                                                                                                                                                                                                                              |
+| Endpoint | Returns |
+|---|---|
+| `GET /zustand` | redirect to `/healthbot` (since 24.11.) |
+| `GET /zustand/status` | `seite_aktiv`; `erkennung` (`personenboxen` = `PersonDetection` status with `verfahren`, `pose` = pose status, `modell` = HEF file name); `skelett` (keypoint pairs); `personen` (each `{box, kp, score, winkel, verfolgt, liegend}`, `liegend` is a sign as in `checks`); `zustand` (`liegend` this frame, `liegend_ueber_zeit` vote, `bewegung`, each a sign; `haltung` (posture over the frames, see below), `rumpfwinkel`, `bilder`, `zeitraum_s`, `schwellen`); `wache` (`{an, liegt_seit_s, noetig_s}`); `healthbot` (`aktiv`, `zustand`, `schritt`, `alarm`, `urteil`); `modellvergleich` (see below or `null`) |
+| `POST /zustand/benchmark` | stores a pose model comparison, sent by `scripts/bench_pose.py`: `{"bild": "...", "modelle": [{"modell": "yolov8s_pose_h10.hef", "hailo_ms": 12.3, ...}]}`, 1 to 8 models, only numbers and texts as values. The server adds `zeit` (Unix time) and keeps it in `CONDITION_BENCHMARK_FILE`. 400 with `fehler` if invalid. |
 
 Keypoints and boxes are fractions of the image (0..1), as in
 `/interaktion/pose`.
+
+**Posture and the motionless sign (new 24.11.).** `haltung` is one of
+`liegt`, `zusammengesackt` (head at or below the shoulders), `sitzt` (torso
+above `HEALTH_UPRIGHT_DEG`, thighs flatter than `HEALTH_SIT_THIGH_DEG`),
+`steht` and `aufrecht` (upright, legs not in the image), taken as the most
+frequent posture over the frames. Sitting or standing still is not a warning
+sign: `bewegung` is then `ok` with the text „ruhig, sitzt aufrecht (kein
+Warnzeichen)“ and carries the key `haltung`. Motionless only counts lying or
+slumped. Someone sitting quietly on an office chair therefore never adds a
+sign, and neither the check nor the watch raise an alarm for it (the watch
+only reacts to lying anyway).
 
 ### Test runs
 
@@ -1882,14 +2232,107 @@ run = json.load(urllib.request.urlopen(base + index["laeufe"][0]["pfad"] + "erge
 
 ### Miscellaneous
 
-| Endpoint                                       | Returns                                                        |
-| ---------------------------------------------- | -------------------------------------------------------------- |
-| `GET /`                                        | the bundled web app                                            |
-| `GET /einstellungen`                           | the web app's settings page                                    |
-| `GET /diagnose`, `GET /logs`                   | the web app's diagnostics page                                 |
-| `GET /tests`, `GET /healthbot`, `GET /zustand` | test runs, healthbot and condition detection pages (see above) |
-| `GET /static/...`                              | its files (`webapp/`)                                          |
-| `GET /docs`                                    | automatically generated HTTP overview (FastAPI)                |
+| Endpoint                     | Returns                                         |
+| ---------------------------- | ----------------------------------------------- |
+| `GET /`                      | the bundled web app                             |
+| `GET /einstellungen`         | the web app's settings page                     |
+| `GET /diagnose`, `GET /logs` | the web app's diagnostics page                  |
+| `GET /tests`, `GET /healthbot` | test runs and healthbot pages (see above); `GET /zustand` redirects to `/healthbot` |
+| `GET /praesentation`         | presenter mode: slides that show the robot station by station, with live demos (see below) |
+| `GET /static/...`            | its files (`webapp/`)                           |
+| `GET /docs`                  | automatically generated HTTP overview (FastAPI) |
+
+**Presenter mode (`/praesentation`).** A slide show for presenting the robot
+to an audience (`webapp/praesentation.*`, own WebGL model in
+`webapp/robot3d.js`, no internet needed). 13 stations: title, hardware,
+architecture, driving, lidar, map, 3D room, AI, interaction, speech,
+healthbot, Telegram, thanks. Each station shows live data and has buttons
+that send the normal commands over `/ws` (`move`, `turn`, `goto`, `home`,
+`collision`, `interaction_start`, `follow`, `say`, `health_check`, ...), so
+the watchdog and all limits apply as usual. It uses no new endpoints.
+
+The look follows the team's slide deck (Siemens colours, animated
+interstitials between slides). Each `<section>` picks its interstitial with
+`data-transition` (`lidar` default, `assemble`, `circuit`, `drive`, `grid`,
+`depth`, `detect`, `wave`, `pulse`; the styles live in the `TRANSITIONS` map
+in `praesentation.js`) and its origin point with `data-sweep`. Animations use GSAP 3.13 (free standard
+license), stored in `webapp/vendor/` because the robot network has no
+internet. `webapp/presenter-data/` holds the recorded office map and the
+office point cloud from the deck (title slide, 3D slide). The page is a
+1920 × 1080 stage that scales to any screen.
+
+- **Manual driving on every slide:** hold W/A/S/D/Q/E. The page sends
+  `drive` at 10 Hz while keys are held and one zero `drive` on release
+  (the dead man's switch catches anything lost). Default 0.2 m/s and
+  0.8 rad/s, with Shift 0.4 m/s and 1.5 rad/s, always clamped to the
+  server's `limits`. Releasing the window (blur, tab switch) stops.
+  The HUD at the bottom shows the pressed keys and the speed.
+- **Helping the localization (map slide):** the mode „Hier stehe ich“
+  sends `map_pose`: click on Robi's real position, drag for the heading.
+  When the localization is unsure, a banner offers exactly this. Mouse
+  wheel zooms, right-drag pans, right-click shows the whole map; a normal
+  click sends `goto`.
+- **3D slide:** switch between the recorded office („Aufnahme Büro“) and
+  the live blocks from the robot.
+- **Healthbot slide:** the six steps, the four checks and the camera of the
+  pose detection with its overlay (boxes, skeleton, „liegt“ in red, the
+  judged person as „Healthbot prüft“). While the slide is shown it polls
+  `/healthbot/status` and `/zustand/status`; the latter keeps the pose
+  detection on, as on the `/healthbot` page. Camera and map take turns in
+  two tiles: the big one on the right and a small one bottom left. The map
+  (from `/api/mapping/ws`, like the map slide) shows Robi and his track, the
+  healthbot's own route (`healthbot.fahrt`), the check area, „Verletzte
+  Person“ (found person, or the reported spot until then), viewpoints, the
+  numbered helper search points with the path still ahead, and the people
+  the camera sees. The big tile follows the phase: map while the healthbot
+  drives, the main camera (`standard` from `/cameras`) while it looks
+  around (`anfahrt` without a drive, `hilfe`, `hilfe_suchen`), otherwise the
+  pose camera with the overlay. A click on the small tile (or `K`/`C` in
+  operator mode) swaps until the next phase; its × (or Shift+`K`) switches
+  the map off completely, remembered in the browser. The big „NOTFALL“ goes
+  away after 10 s; the verdict stays on the camera.
+  „Check hier starten“ (and `G`) sends `health_check` in the map frame at
+  Robi's pose when a map is loaded and the localization is sure, otherwise
+  without a frame. Only in the map frame does the helper search use points
+  far from the person (`HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M`); without it
+  Robi looks for a helper where the check started.
+- **Operator mode („Regie“), the fallback when a live demo fails:** a tap on
+  `^` (the key left of 1) arms it. Armed, only a small dot and the result of
+  the last key show at the bottom left; the key list appears while `^` is
+  held. Another tap disarms it. The keys send normal commands (so the
+  watchdog applies) or override only what the slide shows:
+
+  | Key (armed)  | Where       | Action |
+  | ------------ | ----------- | ------ |
+  | `O`          | everywhere  | `map_pose` at the remembered spot („I am standing here“) |
+  | Shift+`O`    | everywhere  | remember the current pose as that spot (browser storage; do it before the talk) |
+  | `T`          | everywhere  | type a sentence, Enter sends `say` |
+  | `B`          | everywhere  | type a command, Enter sends `speech` (as if heard; during a check it is the person's answer) |
+  | `M` · `H` · `X` | everywhere | `say_stop` · `home` · quiet cancel (`stop`, `health_stop`, `goto_cancel`, `say_stop`) |
+  | `G` · `J` · `L` | healthbot | `health_check` · answer „ja“ (`speech`) · simulated person (mock) |
+  | `1`–`6` · `.` `,` | healthbot | show this step / next / previous (display only) |
+  | `7` · `8` · `0` | healthbot | show the emergency alarm · show „ansprechbar“ · back to the live display |
+  | `R`          | healthbot   | `say` the sentence of the shown step |
+  | `K` · `C`    | healthbot   | swap map and camera · main camera ⇄ pose camera (display only) |
+  | Shift+`K`    | healthbot   | map tile off / on |
+  | `1` `2` `3` `4` `0` | interaction | `interaction_start`, `follow`, `follow_pause`, `follow_resume`, `interaction_stop` |
+  | `+` · `-`    | interaction | `camera_tilt` ±5° |
+  | Shift+`1`–`4` · Shift+`0` | interaction | show a gesture as recognised · back to live (display only) |
+
+  W/A/S/D/Q/E, the slide keys and Esc keep working while armed.
+
+| Key                              | Action                                         |
+| -------------------------------- | ---------------------------------------------- |
+| W A S D · Q E (hold)             | drive forward/left/back/right, turn left/right |
+| Shift + drive key                | drive fast                                     |
+| → · ↓ · Space · PageDown · `n`   | next step or slide (clicker)                   |
+| ← · ↑ · PageUp · `p` · Backspace | back                                           |
+| Home / End                       | first / last slide                             |
+| Esc (or the „STOPP“ button)      | emergency stop: sends `stop` and `health_stop` |
+| `F`                              | full screen                                    |
+
+`#5` in the URL opens slide 5; `?alle` shows all steps at once (rehearsal).
+On the mock server the healthbot slide also offers the simulated person.
 
 ---
 

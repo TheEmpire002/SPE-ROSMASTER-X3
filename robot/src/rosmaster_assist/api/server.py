@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
+    RedirectResponse,
     Response,
     StreamingResponse,
 )
@@ -34,6 +35,7 @@ from ..recording import Recorder
 from ..diagnostics import Diagnostics, LogBuffer
 from ..health import Healthbot
 from ..health.live import ConditionView
+from ..health.fall_link import FallLink
 from ..health.simulation import SCENES, Simulation
 from ..test_runs import TestRuns
 from ..drive.base import DriveBase
@@ -49,6 +51,7 @@ from ..mapping.panorama import Panorama
 from ..mapping.photos import MapPhotos
 from ..mapping.room3d import Room3D
 from ..mapping.manager import MappingManager
+from ..mapping.map_image import render_png as render_map_png
 from ..mapping.web import create_mapping_router
 from ..interaction.behavior import Interaction
 from ..protocol import (
@@ -146,7 +149,10 @@ class ConnectionHub:
         up the status loop and thereby all other clients -- the app froze,
         and it looked like a crash.
         """
-        if message.get("type") == "alert" and isinstance(message.get("text"), str):
+        # internal flag, never sent to clients: the healthbot sends its own
+        # telegram report with map instead of the bare alert
+        forward = message.pop("_telegram", True)
+        if forward and message.get("type") == "alert" and isinstance(message.get("text"), str):
             try:
                 await asyncio.to_thread(telegram.send_notification, message["text"])
             except telegram.TelegramError:
@@ -260,6 +266,9 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         return "rad", (x, y, math.radians(deg))
 
     obstacles = ObstacleMemory(depth, pose_source)
+    # drives to a goal and home use the camera and its memory too
+    homing.depth = depth
+    homing.obstacles = obstacles
     # Drive guard: checks every autonomous command against the robot's
     # footprint (in the watchdog, source="autonom") and manual control when
     # the obstacle stop is on. Without lidar it does not exist -- then only
@@ -274,6 +283,13 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     # through the person camera (C270), see docs/interaction.md.
     person_camera = cameras.get(config.PERSON_CAMERA, camera)
     pose = PoseDetection(person_camera, mock=use_mock_camera)
+    # second pose detection through the fixed wide camera, only while the
+    # healthbot searches or checks (healthbot activates it); on the hailo
+    # next to the first one (shared vdevice). not in the simulation: the
+    # simulated person would show up twice
+    wide_camera = cameras.get(config.HEALTH_WIDE_CAMERA) if config.HEALTH_WIDE_CAMERA else None
+    wide_pose = (PoseDetection(wide_camera) if wide_camera is not None and wide_camera is not person_camera
+                 and not use_mock_camera else None)
     # person boxes come from the pose detection on the hailo when it works, hog is the fallback
     people = PersonDetection(person_camera, pose=pose)
     # objects (chair, table, ...) on the hailo through the c270
@@ -297,10 +313,14 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     interaction = Interaction(
         watchdog, lidar, pose, voice, drive_connected=lambda: driver.connected, odometry=odometry
     )
-    # tilt servo of the person camera: keeps the person in question in the frame
+    # tilt servo of the person camera: keeps the person in question in the
+    # frame; during a healthbot check that is the person under check (eye
+    # contact), and it holds still while the healthbot watches for movement
     camera_tilt = CameraTilt(
-        driver, person_source=lambda: interaction.target_person,
+        driver,
+        person_source=lambda: healthbot.tracked_person or interaction.target_person,
         fov_deg=person_camera.fov_deg if person_camera is not None else None,
+        hold_source=lambda: healthbot.camera_still,
     )
     # Gets the voice so it can stop listening while the robot itself speaks
     # (otherwise it would understand itself), and MUKKE: while music plays
@@ -322,6 +342,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         Homing(watchdog, odometry, localizer, localization=localization, planner=planner),
         lidar=lidar, pose=pose, voice=voice, speech=speech, mukke=mukke,
         report=hub.broadcast, on_finished=test_runs.save_health_record,
+        wide_pose=wide_pose,
     )
     condition_view = ConditionView(pose, people, healthbot)
     # scenes (lying person) only exist in the simulation: pose and mock lidar
@@ -373,6 +394,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             camera.start()
         people.start()
         pose.start()  # only computes once the interaction runs
+        if wide_pose is not None:
+            wide_pose.start()  # only computes during a healthbot check
         objects.start()  # only computes while the view is open or people are looked for
         if depth is not None:
             depth.start()  # camera stays off until a drive needs it
@@ -407,13 +430,14 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             _telegram_photo,
         )
         telegram_commands.start()
+        fall_link.start()
 
         status_task = asyncio.create_task(
             _status_loop(
                 hub, watchdog, driver, odometry, homing, localizer, guard,
                 explorer, detection, lidar, people, interaction, voice, speech, maneuver,
                 map_control=map_control, healthbot=healthbot, camera_tilt=camera_tilt,
-                objects=objects,
+                objects=objects, fall_link=fall_link,
             )
         )
         speech_task = asyncio.create_task(_speech_loop())
@@ -464,6 +488,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             maneuver.cancel("Server wird beendet")
             interaction.cancel("Server wird beendet")
             healthbot.shutdown()
+            fall_link.stop()
             condition_view.release()
             test_runs.shutdown()
             await watchdog.shutdown()
@@ -481,6 +506,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             scan_odometry.stop("immer")
             people.stop()
             pose.stop()
+            if wide_pose is not None:
+                wide_pose.stop()
             objects.stop()
             map_control.room3d.close()
             camera_tilt.stop()
@@ -527,6 +554,13 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         scan_odometry=scan_odometry,
     )
     map_control.also_cancel.append(healthbot.cancel)
+    map_control.healthbot = healthbot
+    # wifi fall detection in one room: on an alarm the healthbot drives there
+    fall_link = FallLink(
+        lambda x, y: map_control.check_person(x, y, "sturz"), hub.broadcast, mock=use_mock_camera,
+    )
+    # healthbot drives by map use the same breadcrumb corridor as goal drives from /map
+    healthbot.corridor = lambda: map_control.crumbs.corridor(strict=False)
     # mapping drives take over the wheels; other test runs keep going
     map_control.also_cancel.append(lambda reason=None: test_runs.drives and test_runs.stop(reason))
 
@@ -581,7 +615,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                         explorer, interaction, voice, speech, recording,
                         maneuver=maneuver, sender=ws, map_control=map_control,
                         healthbot=healthbot, test_runs=test_runs,
-                        camera_tilt=camera_tilt,
+                        camera_tilt=camera_tilt, fall_link=fall_link,
                     )
                 except Exception:
                     # A faulty command used to drop the connection -- the
@@ -630,7 +664,48 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             "szenen": list(SCENES) if health_sim is not None else [],
         }
 
-    # --- Page /zustand: live view of the condition detection ---
+    # --- wifi fall detection (health/fall_link.py, shown in the presentation) ---
+
+    @app.get("/sturz/status")
+    async def fall_status() -> dict[str, Any]:
+        return fall_link.status()
+
+    @app.post("/sturz/einstellungen")
+    async def fall_settings(request: Request) -> JSONResponse:
+        body = await _json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        error = fall_link.configure(body)
+        if error is not None:
+            return JSONResponse({"fehler": error}, status_code=400)
+        return JSONResponse(fall_link.status())
+
+    @app.post("/sturz/raum/hier")
+    async def fall_room_here(request: Request) -> JSONResponse:
+        """The room point is where the robot stands on the map right now."""
+        body = await _json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        brief = map_control.state_brief()
+        pose_now = brief.get("pose") if brief else None
+        if not pose_now or not brief.get("sicher"):
+            return JSONResponse(
+                {"fehler": "Lage in der Karte unbekannt -- erst auf der Karte zeigen, wo er steht"},
+                status_code=409)
+        name = body.get("name") or (fall_link.room or {}).get("name")
+        error = fall_link.configure({"raum": {"name": name, "x": pose_now["x"], "y": pose_now["y"]}})
+        if error is not None:
+            return JSONResponse({"fehler": error}, status_code=400)
+        return JSONResponse(fall_link.status())
+
+    @app.post("/sturz/test")
+    async def fall_test() -> JSONResponse:
+        error = await fall_link.test_alert()
+        if error is not None:
+            return JSONResponse({"fehler": error}, status_code=409)
+        return JSONResponse({"ok": True})
+
+    # --- live view of the condition detection (shown on the page /healthbot) ---
 
     @app.get("/zustand/status")
     async def condition_status() -> dict[str, Any]:
@@ -1457,7 +1532,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             {"type": kind, **fields}, watchdog, driver, hub, odometry, homing, localizer, guard,
             explorer, interaction, voice, speech, maneuver=maneuver, map_control=map_control,
             healthbot=healthbot, test_runs=test_runs,
-            camera_tilt=camera_tilt,
+            camera_tilt=camera_tilt, fall_link=fall_link,
         )
         if response is None:
             return True
@@ -1583,10 +1658,84 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         frame = camera.latest()
         return frame if frame is not None else None
 
-    async def _telegram_command(name: str, args: str) -> str | None:
+    async def _telegram_map() -> tuple[bytes, str, str] | None:
+        occ_map = localization.occ_map
+        if occ_map is None:
+            return None
+        pose = localization.pose()
+        # encoding a large map takes a moment, so not in the event loop
+        png = await asyncio.to_thread(render_map_png, occ_map, pose, None, localization.start)
+        kind = "Live-Karte" if localization.live else "Karte"
+        name = f" \"{occ_map.name}\"" if occ_map.name else ""
+        where = "" if pose is not None else " (Position unbekannt)"
+        return png, "image/png", f"{kind}{name}{where}"
+
+    def _help_room(person: tuple[float, float] | None, source: str | None) -> str | None:
+        # the fall detector's room is the only named place the robot knows
+        room = fall_link.room
+        if room is None:
+            return None
+        if person is None:
+            return room["name"] if source == "sturz" else None
+        near = math.hypot(person[0] - room["x"], person[1] - room["y"])
+        return room["name"] if near <= config.TELEGRAM_HELP_ROOM_RADIUS_M else None
+
+    async def _healthbot_help(info: dict[str, Any]) -> None:
+        """Telegram report when the healthbot finds a person in need: text, then map."""
+        person = info.get("person")
+        room = _help_room(person, info.get("source"))
+        source = {
+            "sturz": "Sturzerkennung", "selbst erkannt": "vom Roboter selbst erkannt",
+            "eingabe": "Auftrag aus der App", "karte": "Auftrag auf der Karte",
+        }.get(info.get("source"), info.get("source") or "unbekannt")
+        verdict = info.get("verdict") or {}
+        lines = ["🚨 NOTFALL: Person braucht Hilfe", f"Grund: {info['reason']}"]
+        if room:
+            lines.append(f"Raum: {room}")
+        lines.append(f"Position auf der Karte: x = {person[0]:.1f} m, y = {person[1]:.1f} m"
+                     if person is not None else "Position auf der Karte: unbekannt")
+        if info.get("flagged"):
+            lines.append("Auffällig: " + "; ".join(info["flagged"]))
+        if verdict.get("punkte") is not None:
+            lines.append(f"Einschätzung: {verdict.get('stufe', 'notfall')} "
+                         f"({verdict['punkte']} auffällige Zeichen)")
+        lines.append(f"Ausgelöst durch: {source}")
+        lines.append("Uhrzeit: " + time.strftime("%H:%M:%S", time.localtime(info.get("time"))))
+        lines.append("Der Roboter holt jetzt Hilfe und führt sie zur Person."
+                     if info.get("fetch_help") else "Der Roboter ruft mit Musik um Hilfe.")
+        try:
+            # respects /pause like every automatic message
+            await asyncio.to_thread(telegram.send_notification, "\n".join(lines))
+        except telegram.TelegramError as exc:
+            log.warning("Healthbot help report not sent: %s", exc)
+            return
+        occ_map = localization.occ_map
+        if occ_map is None or telegram.notifications_paused():
+            return
+        try:
+            png = await asyncio.to_thread(
+                render_map_png, occ_map, localization.pose(), None, localization.start, person)
+            caption = (f"Person{' in ' + room if room else ''} (rot), Roboter (blau)"
+                       if person is not None else "Position der Person unbekannt, Roboter (blau)")
+            await asyncio.to_thread(telegram.send_photo, png, "image/png", caption=caption)
+        except telegram.TelegramError as exc:
+            log.warning("Healthbot help map not sent: %s", exc)
+
+    healthbot.on_help = _healthbot_help
+
+    async def _telegram_command(name: str, args: str) -> str | tuple | None:
         if name == "/stop":
             accepted = await _issue_command("stop")
             return "Not-Stopp ausgeführt." if accepted else "Stopp konnte nicht ausgeführt werden."
+        if name in ("/follow", "/follow_start"):
+            if interaction is None or not interaction.available:
+                return "Folgen geht nur mit Lidar und Posenerkennung (siehe /interaktion/status)."
+            if not await _issue_command("follow"):
+                return "Folgen konnte nicht gestartet werden."
+            return "Folge der Person im Bild."
+        if name == "/map":
+            result = await _telegram_map()
+            return result if result is not None else "Es ist keine Karte geladen."
         if name in ("/follow_pause", "/follow_resume", "/follow_stop"):
             kind = name.removeprefix("/")
             accepted = await _issue_command(kind)
@@ -1606,10 +1755,12 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                 return "Musik wird abgespielt."
             except MukkeError as exc:
                 return str(exc)
-        if name == "/music_pause":
+        if name in ("/music_pause", "/music_resume"):
+            pause = name == "/music_pause"
             try:
-                await asyncio.to_thread(mukke.toggle_pause)
-                return "Musik umgeschaltet."
+                if not await asyncio.to_thread(mukke.set_paused, pause):
+                    return "Es läuft gerade keine Musik."
+                return "Musik pausiert." if pause else "Musik läuft weiter."
             except MukkeError as exc:
                 return str(exc)
         if name == "/music_stop":
@@ -1654,9 +1805,15 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         async def tests_page() -> HTMLResponse:
             return _page("tests.html")
 
+        # slides for showing the robot to an audience, live demos through the normal api
+        @app.get("/praesentation")
+        async def presenter_page() -> HTMLResponse:
+            return _page("praesentation.html")
+
         @app.get("/zustand")
-        async def condition_page() -> HTMLResponse:
-            return _page("zustand.html")
+        async def condition_page() -> RedirectResponse:
+            # the live view now lives on the healthbot page, old bookmarks land there
+            return RedirectResponse("/healthbot")
     else:
         log.warning("webapp/ not found at %s -- only /ws available", WEBAPP_DIR)
 
@@ -1705,6 +1862,7 @@ async def _handle(
     healthbot: Healthbot | None = None,
     test_runs: TestRuns | None = None,
     camera_tilt: CameraTilt | None = None,
+    fall_link: FallLink | None = None,
 ) -> dict[str, Any] | None:
     """Process an incoming message.
 
@@ -2092,6 +2250,13 @@ async def _handle(
         x, y = msg.get("x"), msg.get("y")
         if (x is None) != (y is None) or (x is not None and not (_is_number(x) and _is_number(y))):
             return alert_message("warning", "Healthbot: x und y müssen beide Zahlen sein")
+        frame = msg.get("rahmen") or "odom"
+        if frame not in ("odom", "karte"):
+            return alert_message("warning", "Healthbot: rahmen muss \"odom\" oder \"karte\" sein")
+        if frame == "karte" and map_control is not None:
+            # same checks and the same "only one program steers" as the /map page
+            error = map_control.check_person(x, y)
+            return alert_message("warning", error) if error else None
         if not healthbot.active:
             # only one program steers
             homing.cancel("Healthbot gestartet")
@@ -2101,7 +2266,7 @@ async def _handle(
                 interaction.cancel("Healthbot gestartet")
             if maneuver is not None:
                 maneuver.cancel("Healthbot gestartet")
-        reason = healthbot.start(x, y, "eingabe")
+        reason = healthbot.start(x, y, "eingabe", frame=frame)
         if reason is not None:
             return alert_message("warning", f"Healthbot: {reason}")
         text = ("Healthbot: prüft hier" if x is None
@@ -2122,6 +2287,20 @@ async def _handle(
         reason = healthbot.set_watch(bool(msg.get("an")))
         if reason is not None:
             return alert_message("warning", f"Healthbot-Wache: {reason}")
+        return None
+
+    if kind == "sturz_wache":
+        if fall_link is None:
+            return alert_message("warning", "Sturzerkennung gibt es hier nicht")
+        reason = fall_link.arm(bool(msg.get("an")))
+        if reason is not None:
+            return alert_message("warning", f"Sturz-Wache: {reason}")
+        room = fall_link.room["name"] if fall_link.room else ""
+        text = (f"Sturz-Wache an: bei einem Sturz fährt Robi in den Raum „{room}“"
+                if fall_link.armed else "Sturz-Wache aus")
+        if fall_link.armed and fall_link.ignored_alarm:
+            text += " (der Alarm, der gerade anliegt, war schon vorher da und zählt nicht)"
+        await hub.broadcast(alert_message("info", text))
         return None
 
     if kind == "camera_tilt":
@@ -2231,7 +2410,8 @@ async def _hardware_loop(
                 if maneuver is not None:
                     maneuver.cancel("Verbindung zum Antrieb verloren")
                 if healthbot is not None:
-                    healthbot.cancel("Verbindung zum Antrieb verloren")
+                    # pauses and goes on after the reconnect (usb resets are short)
+                    healthbot.drive_lost("Verbindung zum Antrieb verloren")
                 if interaction is not None:
                     # Do not end it, only stop: gesture control stays on and
                     # is ready again right after reconnecting. It used to be
@@ -2250,6 +2430,8 @@ async def _hardware_loop(
                 await hub.broadcast(alert_message("info", "Antrieb wieder verbunden"))
                 if map_control is not None:
                     map_control.drive_back()
+                if healthbot is not None:
+                    healthbot.drive_back()
         except Exception:
             # This used to be the end: no more reconnecting until a restart.
             _loop_error("Verbindungsüberwachung")
@@ -2343,6 +2525,7 @@ async def _status_loop(
     healthbot: Healthbot | None = None,
     camera_tilt: CameraTilt | None = None,
     objects: ObjectDetection | None = None,
+    fall_link: FallLink | None = None,
 ) -> None:
     """Regularly sends the state to all clients."""
     last_active = False
@@ -2418,6 +2601,7 @@ async def _status_loop(
                         healthbot=_healthbot_brief(healthbot) if healthbot is not None else None,
                         camera_tilt=camera_tilt.state()
                         if camera_tilt is not None and camera_tilt.available else None,
+                        fall=fall_link.brief() if fall_link is not None else None,
                     )
                 )
         except Exception:

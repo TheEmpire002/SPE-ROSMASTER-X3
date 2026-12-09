@@ -25,6 +25,13 @@
    └──────────────┘
 ```
 
+The server also delivers the browser pages from `webapp/`: the web app,
+`/map`, `/healthbot`, `/tests`, `/diagnose` and the presenter mode
+`/praesentation` (slides with live demos, its own small WebGL renderer in
+`robot3d.js` because the robot network has no internet). All of them are
+plain clients of the same API; none of them drives the motors past the
+watchdog.
+
 ## Guiding principles
 
 **1. One channel for everything.**
@@ -89,7 +96,7 @@ human. It does not assess a health condition.
 | `navigation/`    | Odometry, lidar localization, homing (with a map also goal drive), explorer, mapping drive, avoidance (`avoidance.py`), obstacle naming, obstacle memory for depth points (`obstacle_memory.py`), progress watch against getting stuck (`progress.py`), pose in the map (`map_localization.py`), paths and frontiers (`path_planning.py`), path following (`path_follower.py`) |
 | `mapping/`       | Mapping: slam_toolbox in the container including the feed, save/load the map (`occ_map.py`), map in the simulation (`simulation.py`), `/map` page (`web.py`)                                                                                                                                                                                                                   |
 | `interaction/` | Gestures, behavior (follow, come here, go away), voice (speech output) and speech commands with the wake word "Robi" (microphone cleaned by `audio_filter.py`); planned: mind ("Geist") — see [`interaction.md`](interaction.md) |
-| `health/` | Healthbot: drive to a person, overview from the camera pose, address by voice, nudge, call for help (`procedure.py`, state machine), the four signs as pure computation (`assessment.py`), a lying person in the mock (`simulation.py`), the live view for the page `/zustand` (`live.py`) |
+| `health/` | Healthbot: drive to a person, overview from the camera pose, address by voice, nudge, call for help (`procedure.py`, state machine), the four signs, posture, patient choice and answer interpretation as pure computation (`assessment.py`), viewpoints around the spot and helper search points on the map (`search.py`), a lying person in the mock (`simulation.py`), the live view on the page `/healthbot` (`live.py`) |
 | `test_runs.py` | Guided, reproducible camera/pose/microphone test runs for the `/tests` page; stores each run under `~/.rosmaster/tests/<name>/` and uploads it to the `testdaten` branch |
 | `diagnostics.py` | Collects failures (battery, USB, undervoltage, temperature, devices, log) and turns them into understandable problems for the `/diagnose` page                                                                                                                                                                                                                                 |
 | `recording.py`   | Recorder: last minute (scans, commands, odometry, states) in memory, saved to a file at the push of a button; plus loading and replaying for `scripts/replay.py`                                                                                                                                                                                                               |
@@ -107,6 +114,7 @@ New modules:
 | `mapping/live_mapper.py`       | Log-odds grid, the main map that grows during every drive                                                           |
 | `mapping/live_store.py`        | Saves/loads the main map (npz, pgm/yaml, json, backups, atomic writes)                                              |
 | `mapping/photos.py`            | Photos with position and heading per map (`<name>_bilder/`), taken automatically while driving or by hand on `/map` |
+| `mapping/map_image.py`         | Renders an occupancy map as png (pure numpy + zlib) with start, robot and person markers; used by Telegram     |
 | `mapping/panorama.py`          | All-round panorama: turns in steps (maneuver), shoots, stitches by measured heading onto a cylinder                 |
 | `mapping/coverage_scan.py`     | 3D scan: drives by itself to the spots that see the most walls still missing in 3D, until a share is reached      |
 | `mapping/room3d.py`            | 3D map: depth images as 5 cm blocks in the map frame at the confident pose (`<name>_3d.npz`), 3D view on `/map`      |
