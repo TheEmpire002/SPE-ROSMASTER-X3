@@ -69,6 +69,7 @@ _TURN_MAX_S = 10.0
 _BACK_MAX_S = 4.0
 _REACTION_S = 2.5  # after each nudge, watch this long for movement or words
 _SPEAK_MAX_S = 15.0
+_CLOSE_LOST_S = 1.5  # closing in: out of sight this long ends the drive
 _MUSIC_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
 # which camera the person under check is judged through
@@ -859,6 +860,98 @@ class Healthbot:
         self._watchdog.stop()
         return angle
 
+    def _image_distance(self, person: dict) -> float | None:
+        """Rough distance (m) from the person's size in the image.
+
+        standing and sitting by the box height, lying or slumped by its
+        longest side; a body foreshortened towards the camera looks smaller,
+        so this errs on the far side, never too near
+        """
+        box = person.get("box")
+        if not box:
+            return None
+        fov = math.radians(self._fov(person))
+        # the image is wider than high: vertical field of view from the aspect ratio
+        vfov = fov / max(1e-3, float(person.get("seitenverhaeltnis") or config.CAMERA_WIDTH / config.CAMERA_HEIGHT))
+        height = (box[3] - box[1]) * vfov
+        width = (box[2] - box[0]) * fov
+        posture = am.posture(person)
+        if posture == "steht" or posture == "aufrecht":
+            size, angle = config.HEALTH_SIZE_STANDING_M, height
+        elif posture == "sitzt":
+            size, angle = config.HEALTH_SIZE_SITTING_M, height
+        else:
+            size, angle = config.HEALTH_SIZE_LYING_M, max(height, width)
+        if angle <= 1e-3:
+            return None
+        return size / (2.0 * math.tan(angle / 2.0))
+
+    def _estimate_distance(self, person: dict | None) -> float | None:
+        """Distance to the person: the smaller of lidar and image size."""
+        if person is None:
+            return None
+        found = [d for d in (self._distance(person), self._image_distance(person)) if d is not None]
+        return min(found) if found else None
+
+    async def _close_in(self, person: dict) -> dict:
+        """Drive up to HEALTH_CLOSE_TARGET_M when found farther than
+        HEALTH_CLOSE_MAX_M, keeping them centred; observing and talking work
+        far better from close by. The drive guard stays on. Returns the
+        person as seen at the end."""
+        d = self._estimate_distance(person)
+        if d is None or d <= config.HEALTH_CLOSE_MAX_M:
+            return person
+        self._note(f"Person etwa {d:.1f} m entfernt -- fährt näher heran")
+        start = self._odometry.pose()
+        # never further than the first estimate allows: it may be too far already
+        budget = max(0.0, d - config.HEALTH_CLOSE_TARGET_M)
+        deadline = self._now() + config.HEALTH_CLOSE_MAX_S
+        lost_since: float | None = None
+        held_since: float | None = None
+        reason = "Zeitgrenze"
+        while self._now() < deadline:
+            now = self._now()
+            p = self._seen()
+            if p is None:
+                lost_since = lost_since if lost_since is not None else now
+                # along the ramp: a hard stop per missed frame is the stop/go
+                # that resets the usb hub (board gone)
+                self._halt()
+                if now - lost_since > _CLOSE_LOST_S:
+                    reason = "Person aus dem Blick"
+                    break
+                await self._tick()
+                continue
+            lost_since = None
+            self._person = p
+            d = self._estimate_distance(p)
+            if d is not None and d <= config.HEALTH_CLOSE_TARGET_M:
+                reason = "nah genug"
+                break
+            if self._travelled(start) >= budget:
+                reason = "geschätzte Strecke gefahren"
+                break
+            limit = config.HEALTH_APPROACH_OMEGA_MAX
+            omega = max(-limit, min(limit, math.radians(p["winkel"]) * 1.5))
+            vx = 0.0 if abs(p["winkel"]) > config.HEALTH_CLOSE_TURN_FIRST_DEG else config.HEALTH_CLOSE_SPEED
+            if vx > 0.0 and d is not None:
+                # slower just before the goal, but not below the motor minimum
+                share = (d - config.HEALTH_CLOSE_TARGET_M) / config.HEALTH_APPROACH_SLOWDOWN_M
+                vx = max(config.HEALTH_APPROACH_MIN_SPEED, vx * min(1.0, share))
+            driven = self._drive(vx=vx, omega=omega)
+            if vx > 0.0 and driven.vx <= 0.0:
+                # drive guard holds: something between, closer it does not get
+                held_since = held_since if held_since is not None else now
+                if now - held_since >= config.HEALTH_HELPER_HOLD_S:
+                    reason = "Fahrschutz hält"
+                    break
+            else:
+                held_since = None
+            await self._tick()
+        self._halt()
+        self._note(f"näher heran: {reason} nach {self._travelled(start):.2f} m")
+        return self._seen() or person
+
     def _travelled(self, start: tuple[float, float, float]) -> float:
         x, y, _ = self._odometry.pose()
         return math.hypot(x - start[0], y - start[1])
@@ -1215,7 +1308,9 @@ class Healthbot:
         # judged through the camera that found them, never both mixed
         self._view = WIDE_VIEW if person.get("weit") else NEAR_VIEW
         self._note(f"Person gefunden ({person['winkel']:+.0f}°"
-                   f"{', feste Kamera' if self._view == WIDE_VIEW else ''}), beobachtet {config.HEALTH_OBSERVE_S:.0f} s")
+                   f"{', feste Kamera' if self._view == WIDE_VIEW else ''})")
+        person = await self._close_in(person)
+        self._note(f"beobachtet {config.HEALTH_OBSERVE_S:.0f} s")
         history = await self._observe(config.HEALTH_OBSERVE_S)
         person = history[-1] if history else self._seen()
         # all frames vote: one frame with swapped keypoints must not decide
@@ -2061,6 +2156,7 @@ def _thresholds() -> dict:
         "HEALTH_FOLLOW_LOST_S", "HEALTH_LEAD_TRIES", "HEALTH_HELP_BACK_M", "HEALTH_SLIP_WINDOW_S",
         "HEALTH_SLIP_MIN_WAY_M", "HEALTH_SLIP_RATIO", "HEALTH_SPOT_STANDOFF_M", "HEALTH_SPOT_WATCH_M",
         "HEALTH_DRIVE_RECONNECT_S", "HEALTH_RECOVER_S", "HEALTH_HELP_DRIVE_WAIT_S", "HEALTH_HELPER_COAST_S",
+        "HEALTH_CLOSE_MAX_M", "HEALTH_CLOSE_TARGET_M", "HEALTH_CLOSE_MAX_S", "HEALTH_CLOSE_SPEED",
     )
     return {n: getattr(config, n, None) for n in names}
 

@@ -1933,6 +1933,13 @@ a map without such points (a single room) falls back to
 back to where the check started and looks around there; it only looks around
 on the spot when the check started there.
 
+**Robot test of 09.12.** A person found farther than `HEALTH_CLOSE_MAX_M`
+(1.6 m) is first approached to `HEALTH_CLOSE_TARGET_M` (1.1 m) before the
+observation (step „fährt näher heran“), keeping them centred, drive guard
+on, at most `HEALTH_CLOSE_MAX_S`. The distance is the smaller of the lidar
+and the size in the image (`HEALTH_SIZE_*`), since the lidar passes over
+someone lying.
+
 **Robot test of 07.12.** Follow-up fixes:
 
 - **Helper walking away.** Once it drives to a helper, only

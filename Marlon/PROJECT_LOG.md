@@ -1068,6 +1068,13 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Result:** Not tested locally (decision: test on the robot); the files compile. In `Marlon/health/test_health.py` the `FakeMap`/`WideMap` got the arrays `search_points` now needs, and one expectation changed: the first point is the freest spot of its cell, not the cell centre.
 - **Open:** On the robot: Hailo/CPU load with two pose models; whether the Orbbec colour image points straight ahead (bearings match); the helper chase; search points in room middles; whether the localization still finds itself after a jump (otherwise „Hier stehe ich“).
 
+### 09.12.2026 – Healthbot drives closer to a person found from afar (Marlon, with Claude)
+
+- **What:** New step between „Person gefunden“ and the observation (`Healthbot._close_in` in `health/procedure.py`): if the person is farther than `HEALTH_CLOSE_MAX_M` (1.6 m), Robi drives up to `HEALTH_CLOSE_TARGET_M` (1.1 m), keeping them centred (turns on the spot first while they are more than 15° off), slows down just before, at most `HEALTH_CLOSE_MAX_S` (20 s). It stops when the drive guard holds, the person is out of sight for 1.5 s, or it has driven the first estimate minus the target. The distance is the smaller of the lidar distance and a new estimate from the size in the image (`_image_distance`: box height for standing/sitting, longest side for lying/slumped, body sizes `HEALTH_SIZE_*`).
+- **Why:** Robot test: when Robi recognised someone well from afar, it stayed far away and observed and spoke from there. The approach to the reported spot ends as soon as someone lying is in sight within `HEALTH_SPOT_WATCH_M` (2.5 m), and from a viewpoint or across the room it can be farther; it only drove closer for nudging. For someone lying the lidar often measures the wall behind them, hence the image estimate.
+- **Result:** Not tested locally (test on the robot); the files compile. The log shows „Person etwa X m entfernt -- fährt näher heran“ and „näher heran: <Grund> nach Y m“.
+- **Open:** On the robot: whether 1.1 m is a good distance for observing and talking, and whether the image estimate is roughly right (a body foreshortened towards the camera looks farther away, so it rather drives too close, the drive guard stops it).
+
 ## 3. Results and measurements
 
 | Topic                                                                | Result                                                                                                                                                                            | Source                                  |
