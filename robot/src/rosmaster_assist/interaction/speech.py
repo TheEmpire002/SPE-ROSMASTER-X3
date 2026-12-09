@@ -9,9 +9,9 @@ which turns every noise into some word.
 Flow:
 
 * A command only counts together with the wake word -- before or after it
-  ("Robi folgen", "folgen Robi") or up to ``SPEECH_WAKE_WINDOW_S``
-  after a lone "Robi". Otherwise the robot would drive off as soon as
-  someone in the room says "komm mit".
+  ("Robi folgen", "folgen Robi") or, if ``SPEECH_WAKE_ALONE`` is on, up to
+  ``SPEECH_WAKE_WINDOW_S`` after a lone "Robi". Otherwise the robot would
+  drive off as soon as someone in the room says "komm mit".
 * Exception "La-da-da" (``SPEECH_LADADA_WITHOUT_WAKE_WORD``): plays the song
   from ``SPEECH_LADADA_URL`` -- a false alarm is just music.
 * Exception stop (``SPEECH_STOP_WITHOUT_WAKE_WORD``): stopping must never
@@ -25,8 +25,9 @@ Flow:
   from several sentences (``SPEECH_MAX_EXTRA_WORDS``) only let stop through.
   While music is playing, every command except stop needs the name and
   ``SPEECH_MIN_CONFIDENCE_MUSIC``.
-* The server answers a lone "Robi" with ``SPEECH_WAKE_REPLY``
-  ("Ja?"), so you can hear that it is listening.
+* With ``SPEECH_WAKE_ALONE`` the server answers a lone "Robi" with
+  ``SPEECH_WAKE_REPLY`` ("Ja?"), so you can hear that it is listening. Off
+  by default: noise kept turning into a lone "ruby" and a "Ja?" to nobody.
 
 The module does not drive by itself. It puts recognized commands into a
 queue; the server picks them up and treats them like buttons of the app
@@ -530,6 +531,8 @@ class SpeechRecognition:
         # Only a "Robi" without further words wakes: if the name is buried in
         # word salad ("robin la weg"), a noise more likely said it.
         wake_word = wake_word and all(w in _wake_words() for w in normalize(text))
+        # noise turns into a lone "ruby" far too often (07.12.)
+        wake_word = wake_word and config.SPEECH_WAKE_ALONE
         now = time.monotonic()
         with self._lock:
             self._heard = text

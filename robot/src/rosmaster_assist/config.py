@@ -1894,9 +1894,10 @@ VOICE_CORES = "3"
 # "plughw" converts sample rate and channels as needed.
 VOICE_DEVICE = "plughw:CARD=UACDemoV10,DEV=0"
 
-# Speaking rate for Piper: >1 slower. Slightly slower is easier to
+# speaking rate for piper (length scale): >1 slower. 1.1 still turned a short
+# "Ja?" into a hiss on the small speaker (07.12.); slower is easier to
 # understand in a room with motor noise.
-VOICE_SPEED = 1.1
+VOICE_SPEED = 1.3
 
 # No more sentences than this wait in line -- otherwise the robot is still
 # talking about something that is long over. Older ones are dropped.
@@ -1959,6 +1960,12 @@ SPEECH_MICROPHONE_NEVER = ("C270", "Logi", "WebCam", "ORBBEC", "Depth Sensor")
 # used.
 SPEECH_WAKE_WORD = "robi"
 SPEECH_WAKE_WORD_VARIANTS = ("robbie", "robby", "roby", "robi", "ruby", "rubi", "robin")
+
+# a lone "Robi" wakes the robot ("Ja?") and the next command needs no name;
+# off: vosk squeezes every noise into a lone "ruby"/"robin", the robot kept
+# answering "Ja?" to nobody (07.12.: 37 times in 45 min). commands still need
+# the name in the same sentence ("Robi folgen")
+SPEECH_WAKE_ALONE = False
 
 # For this long (s) after a lone "Robi", the command alone is enough.
 SPEECH_WAKE_WINDOW_S = 5.0

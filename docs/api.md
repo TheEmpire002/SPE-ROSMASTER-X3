@@ -635,18 +635,18 @@ wheel revolutions (`navigation/maneuver.py`).
 ### Speech commands in detail
 
 The robot listens through the USB microphone (Vosk, offline). Commands only
-count with the wake word **„Robi“** in the same sentence or up to 5 s
-(`SPEECH_WAKE_WINDOW_S`) after „Robi“ was said on its own. „Stopp“,
+count with the wake word **„Robi“** in the same sentence. „Stopp“,
 „Halt“ and „Bleib stehen“ also count without the wake word, as does „La da da“.
 If Vosk is unsure (word confidence below `SPEECH_MIN_CONFIDENCE` or mostly
 unknown words) or it hears more than wake word plus phrase (word salad such
 as „robin hallo hause zu weg ruby“), only stop counts. While MUKKE is
 playing, every command except stop needs the wake word and a higher
 confidence (`SPEECH_MIN_CONFIDENCE_MUSIC`). Otherwise music and
-conversations would turn into commands. To „Robi“ on its own it answers
-after 1 s with „Ja?“ (`SPEECH_WAKE_REPLY`), unless a command arrived by
-then. The 5 s for the command only start counting down once it has
-finished speaking.
+conversations would turn into commands. „Robi“ on its own does nothing
+(since 07.12.): noise kept turning into a lone „ruby“ and the robot answered
+„Ja?“ to nobody. `SPEECH_WAKE_ALONE = True` switches the old behaviour back
+on: then „Robi“ alone gets a „Ja?“ after 1 s (`SPEECH_WAKE_REPLY`) and the
+command alone counts for 5 s (`SPEECH_WAKE_WINDOW_S`).
 
 | Command      | Examples (German phrases)                                                                                                                      | Acts like                                                                  |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
