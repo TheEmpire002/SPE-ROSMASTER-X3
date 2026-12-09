@@ -82,6 +82,9 @@ class Homing:
             BackgroundPlanner() if localization is not None else None
         )
         self._task: asyncio.Task[None] | None = None
+        # set by cancel(gentle=True): brake along the ramp instead of cutting
+        # the motors (a hard stop from speed is a current surge, see _halt)
+        self._gentle = False
         self._reason: str | None = None
         # the last drive was ended by cancel() (a person, another mode), not by itself
         self.cancelled = False
@@ -273,9 +276,14 @@ class Homing:
             "vermutet": self._guessed if active else False,
         }
 
-    def cancel(self, reason: str = "abgebrochen") -> None:
-        """End immediately. Also to be called when the human intervenes."""
+    def cancel(self, reason: str = "abgebrochen", gentle: bool = False) -> None:
+        """End immediately. Also to be called when the human intervenes.
+
+        ``gentle``: brake along the watchdog ramp (about 0.2 s) instead of
+        stopping at once; for planned ends of a drive, never for safety stops.
+        """
         if self._task is not None and not self._task.done():
+            self._gentle = gentle
             self._task.cancel()
             self._reason = reason
             self.cancelled = True
@@ -397,7 +405,7 @@ class Homing:
 
         except asyncio.CancelledError:
             # Always stop, no matter why it was cancelled.
-            self._watchdog.stop()
+            self._halt()
             raise
         except Exception:
             self._watchdog.stop()
@@ -640,7 +648,7 @@ class Homing:
                 await asyncio.sleep(tick)
 
         except asyncio.CancelledError:
-            self._watchdog.stop()
+            self._halt()
             raise
         except Exception:
             self._watchdog.stop()
@@ -796,6 +804,19 @@ class Homing:
             previous = p
         log.info("No path through the map -- driving the trail back (%.1f m)", length)
         return PlannedPath(list(points), length, points[-1])
+
+    def _halt(self) -> None:
+        """Stop after a cancel: along the ramp if it was gentle, else at once.
+
+        Cutting the motors from driving speed draws a current surge; together
+        with a start right after it, that dips the voltage and resets the usb
+        hub on the X3 (the board is gone: "Verbindung zum Antrieb verloren").
+        """
+        gentle, self._gentle = self._gentle, False
+        if gentle:
+            self._watchdog.submit(DriveCommand(), source="autonom")
+        else:
+            self._watchdog.stop()
 
     def _shutdown(self, reason: str, warning: bool = False) -> None:
         self._waiting = None

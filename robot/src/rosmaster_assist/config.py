@@ -2403,6 +2403,17 @@ HEALTH_AUDIO_WAIT_S = 6.0
 # drive connection lost during a check: the check pauses and goes on when the
 # drive is back within this time (s), otherwise it is cancelled
 HEALTH_DRIVE_RECONNECT_S = 30.0
+# a usb hub reset takes lidar, cameras and audio along, and they come back
+# later than the board: after the reconnect the check stays paused until
+# lidar, pose frames and (driving by map) the map position are back, at most
+# this long (s), then goes on with what there is
+HEALTH_RECOVER_S = 45.0
+# pose detection counts as back when its last frame is at most this old (s)
+HEALTH_RECOVER_POSE_AGE_S = 2.0
+# once a person needs help the check is never cancelled for a lost drive:
+# after HEALTH_DRIVE_RECONNECT_S it calls with music and keeps waiting, up to
+# this long (s) in total, and goes on fetching help when the drive is back
+HEALTH_HELP_DRIVE_WAIT_S = 600.0
 
 # fetching help: after the alarm it looks for an upright person (not the one
 # lying there) in the mapped area, asks them to follow and leads them to the
@@ -2456,6 +2467,11 @@ HEALTH_HELPER_LOST_S = 4.0
 # after HEALTH_HELPER_CHASE_S (s)
 HEALTH_HELPER_AWAY_M = 0.3
 HEALTH_HELPER_CHASE_SPEED = 0.35
+# helper drops out of the pose detection for a moment (walking, turned away):
+# roll on with the last command for this long (s), fading out, instead of a
+# hard stop and restart every frame -- that stop/go reset the usb hub and the
+# board was gone (robot test 09.12., like FOLLOW_HOLD_S for following)
+HEALTH_HELPER_COAST_S = 0.5
 HEALTH_HELPER_STOP_CALL_S = 5.0
 HEALTH_HELPER_CHASE_S = 60.0
 # leading: speed (m/s); someone counts as following when the lidar sees
@@ -2471,6 +2487,8 @@ HEALTH_LEAD_TRIES = 3
 HEALTH_HELPER_CALL = ("Entschuldigung! Dort liegt eine Person und braucht Hilfe. "
                       "Bitte folgen Sie mir.")
 HEALTH_HELPER_WAIT_CALL = "Bitte folgen Sie mir!"
+# said while leading when the drive is back after a dropout
+HEALTH_HELPER_RESUME_CALL = "Es geht weiter. Bitte folgen Sie mir!"
 # called out at once when it spots a helper (also while driving), so they
 # notice the robot before it reaches them
 HEALTH_HELPER_HAIL = "Hallo! Bitte warten Sie, ich brauche Ihre Hilfe!"
