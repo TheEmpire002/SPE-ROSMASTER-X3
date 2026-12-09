@@ -838,3 +838,24 @@ Other options were not chosen:
 - *Follow-up:* the page `/zustand` (`health/live.py`) shows the detection
   live, including the reasons, so these thresholds can be checked on the
   floor; it keeps the pose detection on only while it is open (lease).
+
+## E17 — Random route per healthbot drive, camera capture rate 15 fps
+
+*09.12.2026*
+
+- *Random routes:* A* is deterministic, so the healthbot always took the same
+  route. `navigation/path_planning.py` now adds a smooth, world-anchored
+  random cost surcharge (value noise) of up to `ROUTE_VARIETY` (1.0) times the
+  cell price; blob size `ROUTE_VARIETY_SCALE_M` (1.0 m). Each healthbot drive
+  by map gets one seed, so replans and restarts after a drive loss keep the
+  route; a new drive may take another door or the other side of a table. The
+  surcharge only raises costs, so A* stays exact. Switch:
+  `HEALTH_RANDOM_ROUTE` in `config.py`.
+- *Camera rate:* every frame was read and JPEG-encoded even without viewers,
+  at 30 fps while the stream used 15. `CAMERA_MAX_FPS` now defaults to 15 and
+  is set on the settings page ("Aufnahmerate der Kameras", 5..30, reopens the
+  cameras); `CAMERA_HW_MAX_FPS = 30` is the hardware limit.
+- *Not a software fix:* the Pi reboots during healthbot drives and dances
+  point to brownouts on USB hub 1-1 (board serial, microphone and speaker
+  share it), see `Marlon/PROJECT_LOG.md`. The board serial belongs directly
+  on a Pi USB port.

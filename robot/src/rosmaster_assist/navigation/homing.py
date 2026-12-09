@@ -82,6 +82,9 @@ class Homing:
             BackgroundPlanner() if localization is not None else None
         )
         self._task: asyncio.Task[None] | None = None
+        # set by cancel(gentle=True): brake along the ramp instead of cutting
+        # the motors (a hard stop from speed is a current surge, see _halt)
+        self._gentle = False
         self._reason: str | None = None
         # the last drive was ended by cancel() (a person, another mode), not by itself
         self.cancelled = False
@@ -103,6 +106,7 @@ class Homing:
         self._memory = avoidance.ShortTermMemory(odometry)
         self._lift = avoidance.LiftDetector()
         self._goal_snap: float | None = None
+        self._route_seed: float | None = None     # random route, None: the shortest
         self._page = 0.0
         self._blocked_since: float | None = None
         # straight drive goal in the odometry frame; (0, 0) is home
@@ -168,7 +172,7 @@ class Homing:
     def start(self, target: tuple[float, float] | None = None, angle: float | None = None,
               kind: str | None = None, corridor=None, fallback_points=None,
               blocked_enough_m: float = 0.0, speed: float | None = None,
-              goal_snap_m: float | None = None) -> bool:
+              goal_snap_m: float | None = None, route_seed: float | None = None) -> bool:
         """Begin homing or the drive to ``target`` (map frame, m).
 
         ``angle`` (radians): align like this at the goal. ``kind="zurueck"``:
@@ -180,6 +184,8 @@ class Homing:
         ``speed`` (m/s) replaces the normal drive speed for this drive.
         ``goal_snap_m``: a goal in or behind a wall moves up to this far to
         the nearest drivable spot (see ``path_planning.plan_path``).
+        ``route_seed``: a random reasonable route instead of the shortest,
+        kept for all replans of this drive (see ``path_planning.plan_path``).
         """
         if self.active:
             return False
@@ -198,6 +204,7 @@ class Homing:
         self._path = []
         self._set_speed(speed)
         self._goal_snap = goal_snap_m
+        self._route_seed = route_seed
         self._by_map = self.map_ready
         if self._by_map:
             if target is None:
@@ -269,9 +276,14 @@ class Homing:
             "vermutet": self._guessed if active else False,
         }
 
-    def cancel(self, reason: str = "abgebrochen") -> None:
-        """End immediately. Also to be called when the human intervenes."""
+    def cancel(self, reason: str = "abgebrochen", gentle: bool = False) -> None:
+        """End immediately. Also to be called when the human intervenes.
+
+        ``gentle``: brake along the watchdog ramp (about 0.2 s) instead of
+        stopping at once; for planned ends of a drive, never for safety stops.
+        """
         if self._task is not None and not self._task.done():
+            self._gentle = gentle
             self._task.cancel()
             self._reason = reason
             self.cancelled = True
@@ -393,7 +405,7 @@ class Homing:
 
         except asyncio.CancelledError:
             # Always stop, no matter why it was cancelled.
-            self._watchdog.stop()
+            self._halt()
             raise
         except Exception:
             self._watchdog.stop()
@@ -636,7 +648,7 @@ class Homing:
                 await asyncio.sleep(tick)
 
         except asyncio.CancelledError:
-            self._watchdog.stop()
+            self._halt()
             raise
         except Exception:
             self._watchdog.stop()
@@ -793,6 +805,19 @@ class Homing:
         log.info("No path through the map -- driving the trail back (%.1f m)", length)
         return PlannedPath(list(points), length, points[-1])
 
+    def _halt(self) -> None:
+        """Stop after a cancel: along the ramp if it was gentle, else at once.
+
+        Cutting the motors from driving speed draws a current surge; together
+        with a start right after it, that dips the voltage and resets the usb
+        hub on the X3 (the board is gone: "Verbindung zum Antrieb verloren").
+        """
+        gentle, self._gentle = self._gentle, False
+        if gentle:
+            self._watchdog.submit(DriveCommand(), source="autonom")
+        else:
+            self._watchdog.stop()
+
     def _shutdown(self, reason: str, warning: bool = False) -> None:
         self._waiting = None
         self._guessed = False
@@ -818,6 +843,8 @@ class Homing:
         now = time.monotonic()
         self._blocks = [s for s in self._blocks if s[2] > now]
         extra = {} if self._goal_snap is None else {"snap_m": self._goal_snap}
+        if self._route_seed is not None:
+            extra["route_seed"] = self._route_seed
         return self._planner.path(occ_map, (pose[0], pose[1]), target,
                                   [(s[0], s[1]) for s in self._blocks], self._corridor, **extra)
 

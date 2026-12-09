@@ -389,6 +389,15 @@ NAV_SAFETY_M = 0.25
 # longer routes); at 1.5 they take the short way and keep >= 0.32 m in 90 %
 NAV_PREFERRED_DISTANCE_M = 0.5
 NAV_WALL_COST = 1.5
+# random routes (healthbot, HEALTH_RANDOM_ROUTE): a smooth random surcharge of
+# up to this times the cell price, so a* picks a different reasonable route per
+# drive instead of always the same shortest one. 1.0 allows at most twice the
+# length in theory, in practice it only swaps between similar routes (other
+# door, other side of a table); 0 switches it off
+ROUTE_VARIETY = 1.0
+# size (m) of the random blobs: smaller only wiggles the path, larger than
+# the room gives one surcharge for everything and no choice
+ROUTE_VARIETY_SCALE_M = 1.0
 # If the goal lies in a wall or too close to one, it is moved up to this far
 # (m) to the nearest drivable spot.
 NAV_GOAL_SNAP_M = 0.6
@@ -983,11 +992,15 @@ CAMERA_HEIGHT = 480
 # resolution.
 CAMERA_FPS = 15
 
-# What the cameras themselves deliver at most: Logitech C270 and Orbbec
-# (color image) each manage 30 fps at 640x480 -- in low light the C270
-# lengthens the exposure and only reaches ~15. The camera runs at this rate;
-# CAMERA_FPS only throttles the fetching.
-CAMERA_MAX_FPS = 30
+# what the cameras themselves deliver at most: logitech c270 and orbbec
+# (color image) each manage 30 fps at 640x480, in low light the c270 only ~15
+CAMERA_HW_MAX_FPS = 30
+
+# capture rate the cameras run at (settings page, reopens the cameras).
+# every frame is read and jpeg-encoded even when nobody fetches it, so 30
+# cost most of the idle cpu (09.12.2026) and the stream only used 15 anyway;
+# CAMERA_FPS only throttles the fetching on top of this
+CAMERA_MAX_FPS = 15
 
 # JPEG quality 1..100. Below this the image gets mushy, above it gets large.
 CAMERA_QUALITY = 70
@@ -2225,6 +2238,17 @@ HEALTH_APPROACH_MIN_SPEED = 0.07
 # speed (m/s) of the healthbot's own drives (to the spot, viewpoints, home,
 # helper search); the autonomous limit AUTONOMOUS_MAX_SPEED still applies
 HEALTH_DRIVE_SPEED = 0.35
+# healthbot drives by map take a random reasonable route each time
+# (ROUTE_VARIETY) instead of always the same shortest one; False: shortest
+HEALTH_RANDOM_ROUTE = True
+# the healthbot stands still while it speaks: loud speech plus motor current
+# tripped the usb overcurrent every time it talked while nudging or leading
+# (robot log 09.12.2026), board, lidar and cameras then drop out. calls
+# while chasing a helper now stop it for the sentence; False: talk and drive
+HEALTH_QUIET_DRIVE = True
+# pause (s) after braking before a sentence starts, the ramp needs this long
+# to bring the wheels to a stop from the healthbot's speeds
+HEALTH_QUIET_SETTLE_S = 0.4
 # Highest turn rate (rad/s) for turning towards the person while closing in.
 # Small, so the robot does not sweep sideways past them.
 HEALTH_APPROACH_OMEGA_MAX = 0.3
@@ -2264,6 +2288,22 @@ HEALTH_SPOT_CONFIRM_FRAMES = 3
 
 # Overall picture: observe this long (s) how much the person moves.
 HEALTH_OBSERVE_S = 5.0
+# found from afar (approach watch, viewpoint, across the room): farther than
+# HEALTH_CLOSE_MAX_M (m) it first drives up to HEALTH_CLOSE_TARGET_M, keeping
+# them centred, at most HEALTH_CLOSE_MAX_S (s). robot test 09.12.: it stayed
+# far away, observed and spoke from there. the distance is the smaller of the
+# lidar and the size in the image: the lidar passes over someone lying
+HEALTH_CLOSE_MAX_M = 1.6
+HEALTH_CLOSE_TARGET_M = 1.1
+HEALTH_CLOSE_MAX_S = 20.0
+HEALTH_CLOSE_SPEED = 0.2
+# turns on the spot first while the person is further off centre (degrees)
+HEALTH_CLOSE_TURN_FIRST_DEG = 15.0
+# body sizes (m) for the distance from the image: standing height, sitting
+# height, and the longest side of someone lying or slumped
+HEALTH_SIZE_STANDING_M = 1.7
+HEALTH_SIZE_SITTING_M = 1.2
+HEALTH_SIZE_LYING_M = 1.5
 # If the keypoints move less than this on average (pixels, 640 image), the
 # person counts as motionless. Holds for a person whose box diagonal is
 # HEALTH_MOTIONLESS_REF_DIAG_PX; for smaller/larger people the threshold
@@ -2371,6 +2411,17 @@ HEALTH_AUDIO_WAIT_S = 6.0
 # drive connection lost during a check: the check pauses and goes on when the
 # drive is back within this time (s), otherwise it is cancelled
 HEALTH_DRIVE_RECONNECT_S = 30.0
+# a usb hub reset takes lidar, cameras and audio along, and they come back
+# later than the board: after the reconnect the check stays paused until
+# lidar, pose frames and (driving by map) the map position are back, at most
+# this long (s), then goes on with what there is
+HEALTH_RECOVER_S = 45.0
+# pose detection counts as back when its last frame is at most this old (s)
+HEALTH_RECOVER_POSE_AGE_S = 2.0
+# once a person needs help the check is never cancelled for a lost drive:
+# after HEALTH_DRIVE_RECONNECT_S it calls with music and keeps waiting, up to
+# this long (s) in total, and goes on fetching help when the drive is back
+HEALTH_HELP_DRIVE_WAIT_S = 600.0
 
 # fetching help: after the alarm it looks for an upright person (not the one
 # lying there) in the mapped area, asks them to follow and leads them to the
@@ -2424,6 +2475,11 @@ HEALTH_HELPER_LOST_S = 4.0
 # after HEALTH_HELPER_CHASE_S (s)
 HEALTH_HELPER_AWAY_M = 0.3
 HEALTH_HELPER_CHASE_SPEED = 0.35
+# helper drops out of the pose detection for a moment (walking, turned away):
+# roll on with the last command for this long (s), fading out, instead of a
+# hard stop and restart every frame -- that stop/go reset the usb hub and the
+# board was gone (robot test 09.12., like FOLLOW_HOLD_S for following)
+HEALTH_HELPER_COAST_S = 0.5
 HEALTH_HELPER_STOP_CALL_S = 5.0
 HEALTH_HELPER_CHASE_S = 60.0
 # leading: speed (m/s); someone counts as following when the lidar sees
@@ -2439,6 +2495,8 @@ HEALTH_LEAD_TRIES = 3
 HEALTH_HELPER_CALL = ("Entschuldigung! Dort liegt eine Person und braucht Hilfe. "
                       "Bitte folgen Sie mir.")
 HEALTH_HELPER_WAIT_CALL = "Bitte folgen Sie mir!"
+# said while leading when the drive is back after a dropout
+HEALTH_HELPER_RESUME_CALL = "Es geht weiter. Bitte folgen Sie mir!"
 # called out at once when it spots a helper (also while driving), so they
 # notice the robot before it reaches them
 HEALTH_HELPER_HAIL = "Hallo! Bitte warten Sie, ich brauche Ihre Hilfe!"

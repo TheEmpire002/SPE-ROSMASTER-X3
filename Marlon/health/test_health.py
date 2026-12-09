@@ -314,6 +314,7 @@ class Homing:
         self.world = world
         self.goals: list[tuple[float, float, str]] = []
         self.cancelled: list[str] = []
+        self.gentle: list[bool] = []
         self.speeds: list[float | None] = []
         # drive time (s) per goal name, otherwise 0.1 s
         self.durations: dict[str, float] = {}
@@ -364,8 +365,9 @@ class Homing:
         self.last_reason = "angekommen"
         return False
 
-    def cancel(self, reason: str = "abgebrochen") -> None:
+    def cancel(self, reason: str = "abgebrochen", gentle: bool = False) -> None:
         self.cancelled.append(reason)
+        self.gentle.append(gentle)
         self._goal = None
         self.last_reason = reason
 
@@ -394,7 +396,7 @@ class MapHoming(Homing):
     occ_map = None
 
     def start(self, target=None, angle=None, corridor=None, blocked_enough_m=0.0, speed=None,
-              goal_snap_m=None) -> bool:
+              goal_snap_m=None, route_seed=None) -> bool:
         if self.active:
             return False
         self._name = None
@@ -807,6 +809,82 @@ async def case_help_report() -> None:
     await c.until_done()
     check("without on_help the alert goes to telegram",
           all("_telegram" not in m for m in c.messages), str(c.messages))
+
+
+async def case_helper_flicker() -> None:
+    print("Helper flickers in the pose detection: rolls on instead of stop/go (usb hub resets)")
+    a = Setup(None)
+    hb = a.hb
+    hb._helper = {}
+    person = {"winkel": 0.0}
+    # a walking helper: every other frame or two missing
+    frames = iter([person, None, person, None, None, person, None, person] * 10)
+    distances = iter([3.0 - 0.08 * i for i in range(200)])
+    hb._follow_track = lambda last, accept=None: next(frames, person)
+    hb._near_people = lambda: []
+    hb._wide_people = lambda: []
+    hb._distance = lambda p: next(distances)
+    driven: list[float] = []
+    submit = a.watchdog.submit
+
+    def recording(cmd, source="app", margin_m=None):
+        driven.append(cmd.vx)
+        return submit(cmd, source, margin_m)
+
+    a.watchdog.submit = recording
+    down = am.down
+    am.down = lambda p: False
+    try:
+        stops = a.watchdog.stops
+        reached = await hb._go_to_helper(person, (0.0, 0.0))
+    finally:
+        am.down = down
+    check("reaches the helper", reached)
+    check("no hard stop during the chase", a.watchdog.stops == stops, str(a.watchdog.stops - stops))
+    check("keeps rolling through the gaps", len(driven) > 3 and all(v > 0.0 for v in driven[:-1]),
+          str([round(v, 2) for v in driven]))
+    check("ends with a ramped stop", driven and driven[-1] == 0.0, str(driven[-1:]))
+
+    print("Drive dropped out during the chase: looks for the helper here again before moving on")
+    c = Setup(None)
+    hc = c.hb
+    hc._helper = {}
+    looks: list[float] = []
+    chases: list[int] = []
+
+    async def look(victim, duration):
+        looks.append(duration)
+        return {"winkel": 0.0}
+
+    async def chase(helper, victim):
+        chases.append(hc._recoveries)
+        if len(chases) == 1:
+            hc._recoveries += 1  # a dropout and reconnect happened during this chase
+            return False
+        return True
+
+    async def lead(victim):
+        return True
+
+    hc._look_for_helper, hc._go_to_helper, hc._lead = look, chase, lead
+    result = await hc._search_round((0.0, 0.0), [None], [], time.monotonic() + 30.0)
+    check("looked again at the same spot", len(looks) == 2, str(looks))
+    check("went for the helper again", len(chases) == 2, str(chases))
+    check("then led them", result is True, str(result))
+
+    print("Person seen on the way to a search point: the drive ends softly")
+    class DrivingHoming:
+        active = True
+        gentle: list[bool] = []
+
+        def cancel(self, reason, gentle=False):
+            self.gentle.append(gentle)
+            self.active = False
+
+    b = Setup(None)
+    b.hb._homing = DrivingHoming()
+    await b.hb._homing_drive(lambda: True, watch=lambda: "Person unterwegs gesehen")
+    check("homing cancelled gently", b.hb._homing.gentle == [True], str(b.hb._homing.gentle))
 
 
 async def case_responsive() -> None:
@@ -1385,6 +1463,87 @@ async def case_drive_lost() -> None:
         config.HEALTH_DRIVE_RECONNECT_S = old
 
 
+async def _until_state(a: "Setup", state: str, timeout_s: float = 60.0) -> bool:
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end and a.hb.active:
+        if a.hb.status()["zustand"] == state:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def case_drive_recovery() -> None:
+    print("Drive back, camera not yet: stays paused until the sensors are back, then goes on")
+    a = Setup("liegend")
+    a.homing.durations = {"gemeldete Stelle": 1.0}
+    a.hb.start(*sim.STANDARD_LOCATION)
+    await asyncio.sleep(0.4)
+    a.hb.drive_lost()
+    await asyncio.sleep(0.3)
+    missing = ["Kamera"]
+    a.hb._sensors_missing = lambda: list(missing)
+    a.hb.drive_back()
+    await asyncio.sleep(1.2)
+    texts = [e["text"] for e in a.hb.status()["timeline"]]
+    check("still paused while the camera is missing", a.hb._drive_lost_at is not None)
+    check("says what it waits for", any("wartet auf Lidar, Kamera" in t for t in texts), str(texts[-3:]))
+    missing.clear()
+    await asyncio.sleep(1.0)
+    check("goes on once everything is back", a.hb._drive_lost_at is None)
+    texts = [e["text"] for e in a.hb.status()["timeline"]]
+    check("says where it goes on", any(t.startswith("alles wieder da -- macht weiter") for t in texts),
+          str(texts[-3:]))
+    await a.until_done(90.0)
+    s = a.hb.status()
+    check("check finished", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
+    r = check_record(a, "alarm")
+    if r:
+        check("record counts the dropout", r["drive_losses"] == 1, str(r["drive_losses"]))
+
+    names = ("HEALTH_HELPER_LOOK_S", "HEALTH_HELPER_SEARCH_S", "HEALTH_DRIVE_RECONNECT_S",
+             "HEALTH_HELP_DRIVE_WAIT_S", "HEALTH_FETCH_HELP")
+    old = {n: getattr(config, n) for n in names}
+    config.HEALTH_FETCH_HELP = True
+    config.HEALTH_HELPER_LOOK_S = 2.0 * math.pi / config.HEALTH_SEARCH_OMEGA + 1.0
+    config.HEALTH_HELPER_SEARCH_S = 40.0
+    config.HEALTH_DRIVE_RECONNECT_S = 0.5
+    try:
+        print("Drive away long while fetching help: not cancelled, music meanwhile, then finishes the job")
+        b = Setup("liegend", extras=[dict(_HELPER, follows=True)])
+        b.hb.start(*sim.STANDARD_LOCATION)
+        check("reaches the helper search", await _until_state(b, pr.SEEK_HELP), b.hb.status()["zustand"])
+        b.hb.drive_lost()
+        await asyncio.sleep(1.5)
+        check("not cancelled after the reconnect time", b.hb.active, b.hb.status()["zustand"])
+        check("calls with music while the drive is away", len(b.mukke.played) == 1 and b.mukke.running,
+              str(b.mukke.played))
+        check("tells the app", any("Antrieb ausgefallen" in m.get("text", "") for m in b.messages),
+              str([m.get("text") for m in b.messages][-3:]))
+        b.hb.drive_back()
+        await b.until_done(120.0)
+        s = b.hb.status()
+        check("music off when the drive is back", not b.mukke.running and b.mukke.stops >= 1)
+        check("still brought the helper", config.HEALTH_HELPER_ARRIVED in b.voice.said, str(b.voice.said[-3:]))
+        check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
+        check_record(b, "alarm")
+
+        print("Drive never comes back while fetching help: stays and keeps calling for help")
+        config.HEALTH_HELP_DRIVE_WAIT_S = 1.5
+        c = Setup("liegend", extras=[dict(_HELPER, follows=True)])
+        c.hb.start(*sim.STANDARD_LOCATION)
+        check("reaches the helper search", await _until_state(c, pr.SEEK_HELP), c.hb.status()["zustand"])
+        c.hb.drive_lost()
+        await c.until_done(20.0)
+        s = c.hb.status()
+        check("check ended in hilfe", not s["aktiv"] and s["zustand"] == pr.HELP, s["zustand"])
+        check("says the drive failed", s["schritt"] == "Hilfe gerufen (Antrieb ausgefallen)", s["schritt"])
+        check("music keeps playing", c.mukke.running and len(c.mukke.played) == 1, str(c.mukke.played))
+        check_record(c, "alarm")
+    finally:
+        for n, v in old.items():
+            setattr(config, n, v)
+
+
 # far enough from the person that they are not behind the robot after it
 # drove up to the helper (the fake homing does not turn the robot)
 _HELPER = {"x": -0.5, "y": 1.5}
@@ -1535,9 +1694,9 @@ def _spot_drive(a: "Setup") -> list[tuple[str, float]]:
     spots: list[tuple[str, float]] = []
     cancel = a.homing.cancel
 
-    def watched(reason: str = "abgebrochen") -> None:
+    def watched(reason: str = "abgebrochen", gentle: bool = False) -> None:
         spots.append((reason, math.hypot(ox - a.world.x, oy - a.world.y)))
-        cancel(reason)
+        cancel(reason, gentle)
 
     a.homing.cancel = watched
     return spots
@@ -1652,6 +1811,7 @@ async def run_all() -> None:
     await case_without_camera()
     await case_motionless()
     await case_help_report()
+    await case_helper_flicker()
     await case_responsive()
     await case_moving()
     await case_no_person()
@@ -1670,6 +1830,7 @@ async def run_all() -> None:
     await case_wellbeing()
     await case_speaker_dropout()
     await case_drive_lost()
+    await case_drive_recovery()
     await case_fetch_help()
     await case_ghost_helper()
     await case_lidar_gaps()

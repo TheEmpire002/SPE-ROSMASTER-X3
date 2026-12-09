@@ -1884,8 +1884,22 @@ check started.
   once more; before a question it waits up to `HEALTH_AUDIO_WAIT_S` for the
   speaker or microphone to come back.
 - **Drive lost.** When the drive connection drops during a check, the check
-  pauses and goes on when the drive is back within `HEALTH_DRIVE_RECONNECT_S`;
-  otherwise it is cancelled.
+  pauses (its time limits stand still). When the drive is back it stays
+  paused until lidar, pose frames and, driving by map, the map position are
+  back too (a USB hub reset takes them along), at most `HEALTH_RECOVER_S`,
+  then goes on where it was. A helper lost during the outage is first looked
+  for again on the spot; while leading it says `HEALTH_HELPER_RESUME_CALL`.
+  Drive back within `HEALTH_DRIVE_RECONNECT_S`: nothing else happens; later,
+  before the alarm the check is cancelled. Once a person needs help it is
+  never cancelled for this: it calls for help with music (emergency alert
+  „Antrieb ausgefallen“) and keeps waiting up to `HEALTH_HELP_DRIVE_WAIT_S`;
+  when the drive is back the music stops and it goes on fetching help,
+  otherwise it ends in `hilfe` with the music on. The record counts the
+  dropouts in `drive_losses`.
+- **Gentle stops while fetching help.** Planned stops in the helper search
+  brake along the watchdog ramp instead of cutting the motors, and short gaps
+  in the helper's detection are bridged by coasting (`HEALTH_HELPER_COAST_S`):
+  stop/go reset the USB hub and the board dropped off.
 - **Faster.** The healthbot's own drives (to the spot, viewpoints, home,
   helper search) use `HEALTH_DRIVE_SPEED` (0.35 m/s, still capped by
   `AUTONOMOUS_MAX_SPEED`); turning while searching uses `HEALTH_SEARCH_OMEGA`
@@ -1918,6 +1932,13 @@ a map without such points (a single room) falls back to
 `HEALTH_HELPER_POINT_FALLBACK_M` (2.5 m). Without a map it drives straight
 back to where the check started and looks around there; it only looks around
 on the spot when the check started there.
+
+**Robot test of 09.12.** A person found farther than `HEALTH_CLOSE_MAX_M`
+(1.6 m) is first approached to `HEALTH_CLOSE_TARGET_M` (1.1 m) before the
+observation (step „fährt näher heran“), keeping them centred, drive guard
+on, at most `HEALTH_CLOSE_MAX_S`. The distance is the smaller of the lidar
+and the size in the image (`HEALTH_SIZE_*`), since the lidar passes over
+someone lying.
 
 **Robot test of 07.12.** Follow-up fixes:
 
