@@ -628,9 +628,9 @@ class MapLocalization:
         stages = []
         near = self.near_source() if self.near_source is not None else None
         if near is not None and len(near):
-            stages.append(Stage(center, radius, prediction[2], config.NAV_SEARCH_MIN_SHARE,
+            stages.append(Stage(center, radius, prediction[2], config.NAV_LOST_MIN_SHARE,
                                 near=near, text=text + " der gefahrenen Spur"))
-        stages.append(Stage(center, radius, prediction[2], config.NAV_SEARCH_MIN_SHARE, text=text))
+        stages.append(Stage(center, radius, prediction[2], config.NAV_LOST_MIN_SHARE, text=text))
         return stages
 
     def _prediction(self):
@@ -804,10 +804,20 @@ class MapLocalization:
             return
         self._failed_stages += 1
         if stage.center is not None and self._failed_stages >= config.NAV_LOST_GLOBAL_AFTER:
-            self._search = Stage(None, 0.0, None, config.NAV_SEARCH_MIN_SHARE,
-                                 text="sucht die eigene Lage in der ganzen Karte")
-            self._search_text = self._search.text
-            return
+            if stage.radius < config.NAV_LOST_MAX_RADIUS_M - 1e-6:
+                # wider around the prediction first: a far, similar spot is
+                # worse than none, the trail filter would block the wider ring
+                radius = min(max(stage.radius, config.NAV_LOST_RADIUS_BASE_M) * config.NAV_LOST_RADIUS_GROW,
+                             config.NAV_LOST_MAX_RADIUS_M)
+                self._failed_stages = 0
+                self._set_stage(stage._replace(radius=radius, near=None,
+                                               text=f"sucht die eigene Lage im Umkreis von {radius:.1f} m"))
+                return
+            if config.NAV_LOST_GLOBAL:
+                self._search = Stage(None, 0.0, None, config.NAV_SEARCH_MIN_SHARE,
+                                     text="sucht die eigene Lage in der ganzen Karte")
+                self._search_text = self._search.text
+                return
         # keep trying the same stage, but say so
         self._search_text = "findet sich nicht -- auf der Karte zeigen, wo er steht"
 

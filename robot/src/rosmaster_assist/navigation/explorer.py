@@ -55,7 +55,7 @@ from ..protocol import DriveCommand
 from ..safety import SafetyWatchdog
 from . import avoidance
 from . import obstacles as hd
-from .progress import Stuck, ProgressWatch
+from .progress import Stuck, ProgressWatch, front_phantom
 
 if TYPE_CHECKING:  # only for the type hints -- avoids circular imports
     from ..sensors.lidar import LidarService
@@ -821,19 +821,7 @@ class Explorer:
         """
         if self._obstacles is None or stuck.direction_deg is None:
             return
-        import numpy as np
-
-        a = math.radians(stuck.direction_deg)
-        c, s = math.cos(a), math.sin(a)
-        # Distance to the edge of the footprint in this direction.
-        lengthwise = config.ROBOT_FRONT_M if c >= 0 else config.ROBOT_REAR_M
-        lateral = config.ROBOT_HALF_WIDTH_M
-        margin = min(lengthwise / abs(c) if abs(c) > 1e-6 else math.inf,
-                   lateral / abs(s) if abs(s) > 1e-6 else math.inf)
-        d = margin + 0.03
-        shift = np.arange(-lateral, lateral + 1e-6, 0.03)
-        points = np.column_stack((d * c - shift * s, d * s + shift * c))
-        self._obstacles.phantom(points, now)
+        self._obstacles.phantom(front_phantom(stuck.direction_deg), now)
         log.info("Exploration: phantom obstacle remembered at %+.0f°", stuck.direction_deg)
 
     # --- Lifted ------------------------------------------------------------------
