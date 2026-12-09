@@ -315,6 +315,23 @@ class TelegramPhotoTests(unittest.TestCase):
 
 
 class MapImageTests(unittest.TestCase):
+    def test_person_marker_lands_on_its_map_point(self):
+        import numpy as np
+        from rosmaster_assist.mapping import map_image
+        from rosmaster_assist.mapping.occ_map import OccupancyMap
+
+        grid = np.zeros((40, 60), np.int8)
+        occ_map = OccupancyMap(grid, 0.05, (0.0, 0.0))
+        captured = {}
+        with patch.object(map_image, "encode_png", side_effect=lambda image: captured.setdefault("img", image)):
+            map_image.render_png(occ_map, person=(1.0, 0.5))
+        image = captured["img"]
+        scale = image.shape[1] // 60
+        # x = 1.0 m -> column 20 cells, y = 0.5 m -> 10 cells up from the bottom
+        row = image.shape[0] - 1 - int(0.5 / 0.05 * scale)
+        column = int(1.0 / 0.05 * scale)
+        self.assertEqual(tuple(image[row, column]), map_image._PERSON)
+
     def test_png_has_scaled_size_and_valid_crc(self):
         import struct
         import zlib

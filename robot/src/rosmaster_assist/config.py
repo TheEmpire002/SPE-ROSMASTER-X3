@@ -24,6 +24,9 @@ TELEGRAM_STATUS_COMMAND = "/status"
 # until the longer side reaches about this size, telegram shrinks larger ones
 MAP_IMAGE_TARGET_PX = 1200
 MAP_IMAGE_MAX_SCALE = 8
+# healthbot help report: the fall detector's room is named when the person
+# lies within this distance (m) of its point (a room is a few metres across)
+TELEGRAM_HELP_ROOM_RADIUS_M = 3.0
 
 # --- Serial connection to the expansion board --------------------------------
 

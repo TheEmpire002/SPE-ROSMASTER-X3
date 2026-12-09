@@ -21,6 +21,8 @@ _OCCUPIED = (30, 30, 30)
 _TRAIL = (80, 140, 230)
 _ROBOT = (220, 40, 40)
 _START = (40, 170, 70)
+_PERSON = (255, 140, 0)
+_PERSON_RING = (90, 30, 0)
 
 
 def render_png(
@@ -28,8 +30,12 @@ def render_png(
     pose: tuple[float, float, float] | None = None,
     trail: list[list[float]] | None = None,
     start: tuple[float, float, float] | None = None,
+    person: tuple[float, float] | None = None,
 ) -> bytes:
-    """Map as png, x to the right and y up (like the /map page)."""
+    """Map as png, x to the right and y up (like the /map page).
+
+    ``person`` (map frame, m) is drawn as a large orange marker on top.
+    """
     image = np.empty((occ_map.height, occ_map.width, 3), dtype=np.uint8)
     image[:] = _UNKNOWN
     image[occ_map.free] = _FREE
@@ -58,6 +64,11 @@ def render_png(
         tip = (centre[0] + math.cos(pose[2]) * radius * 3, centre[1] + math.sin(pose[2]) * radius * 3)
         _line(image, centre, tip, _ROBOT, max(1, radius // 2))
         _dot(image, centre, radius, _ROBOT)
+    if person is not None:
+        # last and largest: it is what the reader looks for
+        spot = to_px(person[0], person[1])
+        _dot(image, spot, radius * 3, _PERSON_RING)
+        _dot(image, spot, radius * 2, _PERSON)
 
     # row 0 is the smallest y, images start at the top
     return encode_png(image[::-1])

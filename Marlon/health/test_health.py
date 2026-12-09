@@ -766,6 +766,49 @@ async def case_motionless() -> None:
               str(r["answers_heard"]))
 
 
+async def case_help_report() -> None:
+    print("Needs help: on_help gets the report with the person on the map, telegram skips the bare alert")
+    a = Setup("liegend", by_map=True)
+    reports: list[dict] = []
+
+    async def on_help(info):
+        reports.append(info)
+
+    a.hb.on_help = on_help
+    check("starts", a.hb.start(*sim.STANDARD_LOCATION, "karte", frame="karte") is None)
+    await until_done_watching(a)
+    await asyncio.sleep(0)  # let the background callback run
+    check("on_help called once", len(reports) == 1, str(len(reports)))
+    if reports:
+        info = reports[0]
+        check("report is JSON", bool(json.dumps(info)))
+        check("report has reason, source and verdict",
+              bool(info["reason"]) and info["source"] == "karte"
+              and (info["verdict"] or {}).get("stufe") == "notfall", str(info))
+        check("report lists flagged signs", len(info["flagged"]) >= 1, str(info["flagged"]))
+        check("report places the person near the spot",
+              info["person"] is not None and math.dist(info["person"], sim.STANDARD_LOCATION) < 1.0,
+              str(info["person"]))
+    emergency = [m for m in a.messages if m.get("level") == "emergency"]
+    check("emergency alert still goes to the app", len(emergency) == 1, str(a.messages))
+    check("emergency alert not forwarded to telegram",
+          all(m.get("_telegram") is False for m in emergency), str(emergency))
+
+    print("Needs help without a map: person unknown, alert goes to telegram as before")
+    b = Setup("liegend")
+    b.hb.on_help = reports.append
+    check("starts", b.hb.start(*sim.STANDARD_LOCATION) is None)
+    await b.until_done()
+    check("on_help called (sync callback)", len(reports) == 2, str(len(reports)))
+    if len(reports) == 2:
+        check("no map pose, no person position", reports[1]["person"] is None, str(reports[1]["person"]))
+    c = Setup("liegend")
+    check("starts without on_help", c.hb.start(*sim.STANDARD_LOCATION) is None)
+    await c.until_done()
+    check("without on_help the alert goes to telegram",
+          all("_telegram" not in m for m in c.messages), str(c.messages))
+
+
 async def case_responsive() -> None:
     print("Answers, needs no help")
     a = Setup("liegend", answers={config.HEALTH_QUESTION: ["ja"], config.HEALTH_QUESTION_HELP: ["nein alles gut"]})
@@ -1608,6 +1651,7 @@ async def case_lidar_gaps() -> None:
 async def run_all() -> None:
     await case_without_camera()
     await case_motionless()
+    await case_help_report()
     await case_responsive()
     await case_moving()
     await case_no_person()

@@ -102,6 +102,10 @@ class Healthbot:
         # set by the server: breadcrumb corridor of the map control, so drives
         # by map use the same known-free trail as a goal drive from /map
         self.corridor = None
+        # set by the server: on_help(info) when a person needs help, info from
+        # _help_info(); sync or async. while set, the emergency alert is not
+        # forwarded to telegram as well, the callback sends the full report
+        self.on_help = None
         # where the check started (frame of the target), the way home leads there
         self._origin: tuple[float, float, float] | None = None
         self._task: asyncio.Task | None = None
@@ -264,11 +268,15 @@ class Healthbot:
         self._checks[c["name"]] = c
         self._note(f"{c['titel']}: {c['text']}")
 
-    async def _send(self, level: str, text: str) -> None:
+    async def _send(self, level: str, text: str, telegram: bool = True) -> None:
         if self._report is None:
             return
+        message = alert_message(level, text)
+        if not telegram:
+            # internal flag, the hub strips it before sending to clients
+            message["_telegram"] = False
         try:
-            await self._report(alert_message(level, text))
+            await self._report(message)
         except Exception:  # a broken connection must not stop the check
             log.exception("HEALTHBOT: alert not sent")
 
@@ -1429,7 +1437,17 @@ class Healthbot:
         place = ""
         if self._target is not None:
             place = f" bei ({self._target['x']:.1f}, {self._target['y']:.1f})"
-        await self._send("emergency", f"Healthbot: Person{place} braucht Hilfe – {reason}")
+        on_help = self.on_help
+        await self._send("emergency", f"Healthbot: Person{place} braucht Hilfe – {reason}",
+                         telegram=on_help is None)
+        if on_help is not None:
+            # in the background: the telegram upload must not delay fetching help
+            try:
+                result = on_help(self._help_info(reason))
+                if inspect.isawaitable(result):
+                    asyncio.ensure_future(result).add_done_callback(_log_callback_error)
+            except Exception:
+                log.exception("HEALTHBOT: on_help failed")
         await self._speak(config.HEALTH_ANNOUNCE_HELP, priority=True)
         led = await self._fetch_help() if config.HEALTH_FETCH_HELP else None
         if led:
@@ -1453,11 +1471,39 @@ class Healthbot:
         pose = self._frame_pose()
         if pose is None:
             return None if self._target is None else (self._target["x"], self._target["y"])
+        return self._spot_from(pose)
+
+    def _spot_from(self, pose: tuple[float, float, float]) -> tuple[float, float]:
         p = self._person
         bearing = 0.0 if p is None else float(p["winkel"])
         d = self._distance(p) if p is not None else None
         d = 0.6 if d is None else min(max(d, 0.3), 1.2)
         return search.position(pose, bearing, d)
+
+    def _victim_on_map(self) -> tuple[float, float] | None:
+        """Where the person lies in the map frame, also for checks in odometry."""
+        if self._by_map():
+            return self._victim_spot()
+        map_pose = getattr(self._homing, "map_pose", None)
+        pose = map_pose() if callable(map_pose) else None
+        return None if pose is None else self._spot_from(pose)
+
+    def _help_info(self, reason: str) -> dict:
+        """What a remote helper needs: why, where (map frame) and what was seen."""
+        try:
+            person = self._victim_on_map()
+        except Exception:  # a missing position must not lose the report
+            log.exception("HEALTHBOT: person position for the help report failed")
+            person = None
+        return {
+            "reason": reason,
+            "time": time.time(),
+            "source": self._source,
+            "verdict": None if self._verdict is None else dict(self._verdict),
+            "flagged": [c["text"] for c in self._checks.values() if c["zustand"] == am.FLAGGED],
+            "person": None if person is None else (round(person[0], 2), round(person[1], 2)),
+            "fetch_help": bool(config.HEALTH_FETCH_HELP),
+        }
 
     def _place_of(self, person: dict) -> tuple[float, float] | None:
         pose = self._frame_pose()
@@ -1899,4 +1945,4 @@ def _log_callback_error(future: asyncio.Future) -> None:
     if future.cancelled():
         return
     if future.exception() is not None:
-        log.error("HEALTHBOT: on_finished failed", exc_info=future.exception())
+        log.error("HEALTHBOT: callback failed", exc_info=future.exception())

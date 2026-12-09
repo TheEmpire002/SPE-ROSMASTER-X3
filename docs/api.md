@@ -1198,6 +1198,15 @@ green start, blue trail, red robot with heading) and answers „Es ist keine
 Karte geladen.“ when there is none. `/follow` needs lidar and pose
 detection, like the `follow` WebSocket command it uses.
 
+When the healthbot decides a person needs help, it sends a Telegram report
+instead of the bare emergency alert (the alert still reaches the web app):
+reason, room (the fall detector's room when the person lies within
+`TELEGRAM_HELP_ROOM_RADIUS_M` of it), position on the map, flagged signs,
+verdict, trigger, time and what the robot does next. If a map is loaded, a
+png of it follows with the person as a large orange marker and the robot in
+red. Both respect `/pause`. The report comes from `Healthbot.on_help(info)`,
+which the server sets.
+
 Setup on the Pi:
 
 1. Create a bot with BotFather and start a private chat with it (or add it

@@ -149,7 +149,10 @@ class ConnectionHub:
         up the status loop and thereby all other clients -- the app froze,
         and it looked like a crash.
         """
-        if message.get("type") == "alert" and isinstance(message.get("text"), str):
+        # internal flag, never sent to clients: the healthbot sends its own
+        # telegram report with map instead of the bare alert
+        forward = message.pop("_telegram", True)
+        if forward and message.get("type") == "alert" and isinstance(message.get("text"), str):
             try:
                 await asyncio.to_thread(telegram.send_notification, message["text"])
             except telegram.TelegramError:
@@ -1667,6 +1670,60 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         name = f" \"{occ_map.name}\"" if occ_map.name else ""
         where = "" if pose is not None else " (Position unbekannt)"
         return png, "image/png", f"{kind}{name}{where}"
+
+    def _help_room(person: tuple[float, float] | None, source: str | None) -> str | None:
+        # the fall detector's room is the only named place the robot knows
+        room = fall_link.room
+        if room is None:
+            return None
+        if person is None:
+            return room["name"] if source == "sturz" else None
+        near = math.hypot(person[0] - room["x"], person[1] - room["y"])
+        return room["name"] if near <= config.TELEGRAM_HELP_ROOM_RADIUS_M else None
+
+    async def _healthbot_help(info: dict[str, Any]) -> None:
+        """Telegram report when the healthbot finds a person in need: text, then map."""
+        person = info.get("person")
+        room = _help_room(person, info.get("source"))
+        source = {
+            "sturz": "Sturzerkennung", "selbst erkannt": "vom Roboter selbst erkannt",
+            "eingabe": "Auftrag aus der App", "karte": "Auftrag auf der Karte",
+        }.get(info.get("source"), info.get("source") or "unbekannt")
+        verdict = info.get("verdict") or {}
+        lines = ["🚨 NOTFALL: Person braucht Hilfe", f"Grund: {info['reason']}"]
+        if room:
+            lines.append(f"Raum: {room}")
+        lines.append(f"Position auf der Karte: x = {person[0]:.1f} m, y = {person[1]:.1f} m"
+                     if person is not None else "Position auf der Karte: unbekannt")
+        if info.get("flagged"):
+            lines.append("Auffällig: " + "; ".join(info["flagged"]))
+        if verdict.get("punkte") is not None:
+            lines.append(f"Einschätzung: {verdict.get('stufe', 'notfall')} "
+                         f"({verdict['punkte']} auffällige Zeichen)")
+        lines.append(f"Ausgelöst durch: {source}")
+        lines.append("Uhrzeit: " + time.strftime("%H:%M:%S", time.localtime(info.get("time"))))
+        lines.append("Der Roboter holt jetzt Hilfe und führt sie zur Person."
+                     if info.get("fetch_help") else "Der Roboter ruft mit Musik um Hilfe.")
+        try:
+            # respects /pause like every automatic message
+            await asyncio.to_thread(telegram.send_notification, "\n".join(lines))
+        except telegram.TelegramError as exc:
+            log.warning("Healthbot help report not sent: %s", exc)
+            return
+        occ_map = localization.occ_map
+        if occ_map is None or telegram.notifications_paused():
+            return
+        try:
+            png = await asyncio.to_thread(
+                render_map_png, occ_map, localization.pose(), localization.trail(),
+                localization.start, person)
+            caption = (f"Person{' in ' + room if room else ''} (orange), Roboter (rot)"
+                       if person is not None else "Position der Person unbekannt, Roboter (rot)")
+            await asyncio.to_thread(telegram.send_photo, png, "image/png", caption=caption)
+        except telegram.TelegramError as exc:
+            log.warning("Healthbot help map not sent: %s", exc)
+
+    healthbot.on_help = _healthbot_help
 
     async def _telegram_command(name: str, args: str) -> str | tuple | None:
         if name == "/stop":
