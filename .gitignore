@@ -28,6 +28,8 @@ logs/
 # Lokale Konfiguration (Geheimnisse, WLAN, Broker-Adressen)
 robot/.env
 robot/telegram-secrets.json
+robot/voice-secrets.json
+voice_cache/
 
 # ESP-IDF / ESP32
 # Generierte Build-Dateien

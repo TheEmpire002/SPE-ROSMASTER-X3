@@ -859,3 +859,33 @@ Other options were not chosen:
   point to brownouts on USB hub 1-1 (board serial, microphone and speaker
   share it), see `Marlon/PROJECT_LOG.md`. The board serial belongs directly
   on a Pi USB port.
+
+## E18 — Cloud voice with a cache on the robot, Piper as fallback
+
+**Context:** Piper's German voices sound robotic on the small speaker and
+swallow short words ("Ja?" came out as a hiss, 07.12.). Neural cloud voices
+sound like a real person, but the robot is not always online, and a round
+trip for every sentence would make it slow.
+
+**Decision:**
+
+- Azure neural text-to-speech over REST with urllib (no new pip package),
+  raw 24 kHz PCM, streamed straight into aplay.
+- Every rendered sentence is cached on the robot (key: voice, style, rate,
+  pitch, text). Most sentences are fixed, so after a short time nearly all
+  play instantly and offline.
+- Sentences are fetched when they are queued, not when it is their turn.
+- No audio within 1.5 s: Piper speaks. After a failure the cloud pauses
+  60 s.
+- The Claude API produces no audio; free answers from Claude would be a
+  separate step on top (text from Claude, sound from this voice).
+
+**Consequences:**
+
+- *Advantages:* natural voice; offline it still speaks (cache + Piper);
+  latency for cached sentences is lower than with Piper.
+- *Disadvantages:* needs an Azure account and a key on the robot; sentences
+  go to Microsoft's service; new sentences offline still sound like Piper.
+
+**Re-evaluate when:** a local neural voice runs fast enough on the Pi 5, or
+the robot needs to talk freely (then streaming matters more than the cache).

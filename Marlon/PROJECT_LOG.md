@@ -1591,3 +1591,17 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Why:** A USB hub reset takes lidar, cameras and audio along, and they come back later than the board. Going on with the board alone, it saw nobody, lost the helper and used up the search time; after 30 s the whole check was cancelled even with someone on the floor.
 - **Result:** New test cases `case_drive_recovery` (waits for the camera, then goes on; long outage while fetching help: music, then still brings the helper; drive never back: stays in `hilfe` with music) and a look-again case in `case_helper_flicker`. Full `test_health.py` passes.
 - **Open:** Test on the robot by pulling the board's USB plug during the helper search.
+
+### 09.12.2026 – Natural cloud voice with cache and Piper fallback (Marlon, with Claude)
+
+- **What:** New branch `feat/cloud-voice`. The robot can speak with a neural Azure voice (`de-DE-SeraphinaMultilingualNeural`) instead of Piper (`interaction/cloud_voice.py`). Every sentence is cached on the robot after the first time and then plays instantly, also offline. Sentences are fetched as soon as they are queued, audio is streamed, the leading silence the service adds is cut. If the cloud gives no audio within 1.5 s, Piper speaks and the download still fills the cache; after a failure the cloud pauses for 60 s. At the start the important fixed sentences are rendered in advance, and a phrasebook of everything ever said is rendered again after a change of voice. `/stimme/status` has a new `cloud` block.
+- **Why:** Piper sounded strange and swallowed short words ("Ja?" turned into an "f"). The worry was that internet speech makes the robot slow: the cache, the prefetch and the 1.5 s fallback keep it at least as fast as before. The Claude API itself produces no audio, so the voice comes from a text-to-speech service; Claude answers could be added later on top.
+- **Result:** New test `test_cloud_voice.py` (37 checks, fake server, no network): stream and cache, offline from the cache, Piper fallback and pause, too slow, half downloads not cached, mute while waiting, prefetch, warm-up after a change of voice, size limit. All tests pass except the Telegram markdown test (library missing on the PC).
+- **Open:** Create an Azure Speech resource (free tier) and put the key on the robot; give the robot internet; listen to it on the robot and pick voice and rate.
+
+### 09.12.2026 – Rendering the cloud voice on the PC for an offline robot (Marlon, with Claude)
+
+- **What:** `scripts/render_voice.py` renders all of the robot's sentences with Seraphina on the PC and copies the cache onto the robot (`--robot pi@10.42.0.62`, one tar stream over ssh). Sentences come from a scan of the code (fixed strings passed to `say()`, sentences from `config.py`, gesture and start tables), from the test catalog and from the robot's phrasebook. The robot now notes every sentence it says in the phrasebook, also when Piper speaks it or there is no key.
+- **Why:** The robot has no internet, but Seraphina should replace Piper for the sentences that are known in advance. With the phrasebook, sentences only known at runtime (distances, angles) are picked up by the next run.
+- **Result:** 75 sentences, 2435 characters (under 1 % of the free monthly quota). Tested against a fake server: the first run renders 75 sentences, a second one sends no request. New check in `test_cloud_voice.py`: without a key the sentence still goes into the phrasebook.
+- **Open:** Azure key; first real run and listening on the robot.

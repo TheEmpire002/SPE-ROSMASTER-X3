@@ -407,6 +407,40 @@ German.
 - After a USB dropout, at most the sentence currently playing is lost. The
   next one finds the speaker again under the same name.
 
+### Cloud voice (Azure, optional)
+
+A natural female voice instead of Piper. Without a key nothing changes.
+
+1. Azure portal: create a resource "Speech" (tier F0 is free: 0.5 million
+   characters per month, far more than the robot says). Copy key and
+   region (e.g. `westeurope`).
+2. On the robot, put them into `robot/voice-secrets.json` (gitignored,
+   template `robot/voice-secrets.example.json`):
+   `{"key": "...", "region": "westeurope"}`. Alternatively the environment
+   variables `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`.
+3. **Robot without internet:** render the sentences on the PC (same branch,
+   key file on the PC) and copy them over in one go:
+   `python scripts/render_voice.py --robot pi@10.42.0.62` (ssh asks for the
+   password twice; `--list` only shows the sentences). It takes the fixed
+   sentences from the code, the test instructions and the robot's
+   phrasebook. The robot notes every sentence it says, also with Piper and
+   without a key, so running the script again later picks up runtime
+   sentences too. No restart needed.
+4. **Robot with internet** (Wi-Fi with internet or the PC's shared
+   connection): put the key file on the robot and restart the server.
+   `/stimme/status` → `cloud.zustand` should say `bereit`; at the start it
+   renders the fixed sentences (`VOICE_CLOUD_PRELOAD`) and the phrasebook
+   in advance.
+
+- Cache: `~/.rosmaster/stimme_cache/` (raw 24 kHz audio, max.
+  `VOICE_CLOUD_CACHE_MB` 200 MB). Deleting the folder is safe; sentences are
+  fetched again. `saetze.json` there is the phrasebook: after a change of
+  voice, rate or pitch the server renders all of it again in the background.
+- Offline the robot speaks cached sentences in the cloud voice and new ones
+  with Piper. Do not uninstall Piper.
+- Voice and sound: `VOICE_CLOUD_VOICE`, `VOICE_CLOUD_RATE`,
+  `VOICE_CLOUD_PITCH`, `VOICE_CLOUD_STYLE` in `config.py`.
+
 ## Microphone and voice commands
 
 Listening uses the USB microphone (FongLun or C-Media `0d8c:0016`). The
