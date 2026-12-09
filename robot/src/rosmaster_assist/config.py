@@ -2270,6 +2270,14 @@ HEALTH_DRIVE_SPEED = 0.35
 # healthbot drives by map take a random reasonable route each time
 # (ROUTE_VARIETY) instead of always the same shortest one; False: shortest
 HEALTH_RANDOM_ROUTE = True
+# the healthbot stands still while it speaks: loud speech plus motor current
+# tripped the usb overcurrent every time it talked while nudging or leading
+# (robot log 09.12.2026), board, lidar and cameras then drop out. calls
+# while chasing a helper now stop it for the sentence; False: talk and drive
+HEALTH_QUIET_DRIVE = True
+# pause (s) after braking before a sentence starts, the ramp needs this long
+# to bring the wheels to a stop from the healthbot's speeds
+HEALTH_QUIET_SETTLE_S = 0.4
 # Highest turn rate (rad/s) for turning towards the person while closing in.
 # Small, so the robot does not sweep sideways past them.
 HEALTH_APPROACH_OMEGA_MAX = 0.3

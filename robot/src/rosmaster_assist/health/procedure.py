@@ -140,6 +140,9 @@ class Healthbot:
         self._paused_s = 0.0
         self._lost_during = False
         self._loss_timer: asyncio.Task | None = None
+        # since when the voice has been busy without a break (monotonic), so a
+        # voice stuck "busy" does not park the robot for good
+        self._voice_busy_since: float | None = None
         # after a reconnect: waits for lidar, camera and map position (_recover)
         self._recover_task: asyncio.Task | None = None
         # the drive stayed away during the call for help: drive loops give up
@@ -165,6 +168,8 @@ class Healthbot:
         self._helper: dict | None = None
         # lying, on the floor or slumped: then no clear answer means nudging
         self._down_position = False
+        # closing in ended with spinning wheels: it already touches the person
+        self._against_person = False
         self._music: dict = {"played": False, "error": None}
         # drive dropouts in this check, and how many it came back from
         self._drive_losses = 0
@@ -640,11 +645,42 @@ class Healthbot:
             await asyncio.sleep(0.2)
 
     async def _tick(self) -> None:
-        """One step of a drive loop; waits while the drive is lost."""
+        """One step of a drive loop; waits while the drive is lost or the robot speaks."""
         await asyncio.sleep(_TICK_S)
         if self._drive_lost_at is not None:
             self._watchdog.stop()
             await self._wait_drive()
+        await self._until_quiet()
+
+    def _hold_for_voice(self) -> bool:
+        """Whether the robot should stand still because the voice is busy
+        (HEALTH_QUIET_DRIVE): loud speech and motor current together trip
+        the usb overcurrent on the X3 and drop board, lidar and cameras
+        (robot log 09.12.2026: every time it spoke while nudging or leading)"""
+        v = self._voice
+        if not config.HEALTH_QUIET_DRIVE or v is None or not getattr(v, "busy", False):
+            self._voice_busy_since = None
+            return False
+        now = time.monotonic()
+        if self._voice_busy_since is None:
+            self._voice_busy_since = now
+        return now - self._voice_busy_since < _SPEAK_MAX_S
+
+    async def _until_quiet(self) -> None:
+        """Brake along the ramp and wait while the voice is busy. the clock
+        for drive time limits stands still meanwhile, like on a drive loss.
+        not inside _drive: a held command there reads as "drive guard holds"
+        (approach and chase would take it for being close enough)"""
+        if not self._hold_for_voice():
+            return
+        begin = time.monotonic()
+        while self._hold_for_voice() and self._drive_lost_at is None:
+            self._halt()
+            await asyncio.sleep(_TICK_S)
+        # a drive loss during the wait pauses the clock itself from its start on
+        lost_at = self._drive_lost_at
+        end = time.monotonic() if lost_at is None else max(begin, min(time.monotonic(), lost_at))
+        self._paused_s += end - begin
 
     async def _homing_drive(self, start, watch=None, watch_reason: str = "") -> bool:
         """Run a homing drive begun by ``start()``; after a drive loss it starts
@@ -655,6 +691,8 @@ class Healthbot:
         """
         while True:
             await self._wait_drive()
+            # a call just made ("bitte folgen sie mir") ends before the drive starts
+            await self._until_quiet()
             self._lost_during = False
             if not start():
                 return False
@@ -909,6 +947,7 @@ class Healthbot:
         deadline = self._now() + config.HEALTH_CLOSE_MAX_S
         lost_since: float | None = None
         held_since: float | None = None
+        slip = _SlipCheck()
         reason = "Zeitgrenze"
         while self._now() < deadline:
             now = self._now()
@@ -940,6 +979,14 @@ class Healthbot:
                 share = (d - config.HEALTH_CLOSE_TARGET_M) / config.HEALTH_APPROACH_SLOWDOWN_M
                 vx = max(config.HEALTH_APPROACH_MIN_SPEED, vx * min(1.0, share))
             driven = self._drive(vx=vx, omega=omega)
+            # wheels turn but the scene ahead does not come closer: pushing
+            # against the person or something the lidar and guard miss
+            if driven.vx > 0.0 and self._slipping(slip, start):
+                reason = "Räder drehen durch"
+                self._against_person = True
+                break
+            if driven.vx <= 0.0:
+                slip.reset()
             if vx > 0.0 and driven.vx <= 0.0:
                 # drive guard holds: something between, closer it does not get
                 held_since = held_since if held_since is not None else now
@@ -976,6 +1023,10 @@ class Healthbot:
             self._spoken.append({"zeit": time.time(), "text": text, "gesagt": False})
             self._note(f"(kein Lautsprecher) „{text}“")
             return
+        if config.HEALTH_QUIET_DRIVE:
+            # brake first, speaker and motor current together trip the usb overcurrent
+            self._halt()
+            await asyncio.sleep(config.HEALTH_QUIET_SETTLE_S)
         # the speaker drops out with the usb resets: a sentence that did not
         # come out is said once more (robot test: nobody heard the question)
         for attempt in (1, 2):
@@ -1481,6 +1532,11 @@ class Healthbot:
         approach. limited by distance and a generous time, not by a short
         timeout (robot test: gave up after 15 s while still on its way)
         """
+        if self._against_person:
+            # pushing a second time until the slip check notices again only
+            # shoves the person further (wheel slip test)
+            self._note("steht seit dem Heranfahren schon an der Person -- nah genug zum Stupsen")
+            return True
         deadline = self._now() + config.HEALTH_APPROACH_MAX_S
         start = self._odometry.pose()
         began = self._now()
