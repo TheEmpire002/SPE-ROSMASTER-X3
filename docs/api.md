@@ -1162,21 +1162,28 @@ The server also polls Telegram for commands. It accepts commands only from
 | `/help`                | show the available commands                                                     |
 | `/status`              | report connection, active robot behavior, music and Telegram notification state |
 | `/photo`               | send the latest image from the default camera                                   |
+| `/map`                 | send the loaded map (main or live) as a png with trail, start and robot pose    |
 | `/pause`               | stop sending automatic Telegram status notifications                            |
 | `/resume`              | resume automatic Telegram status notifications                                  |
 | `/stop`                | execute the existing immediate-stop behavior                                    |
+| `/follow`              | start following the person in the frame (alias `/follow_start`)                 |
 | `/follow_pause`        | pause following and keep the target remembered                                  |
 | `/follow_resume`       | continue following the remembered target                                        |
 | `/follow_stop`         | stop following and release the target                                           |
 | `/play <YouTube-Link>` | play a YouTube link through MUKKE                                               |
-| `/music_pause`         | toggle MUKKE pause                                                              |
+| `/music_pause`         | pause MUKKE                                                                     |
+| `/music_resume`        | continue paused MUKKE                                                           |
 | `/music_stop`          | stop MUKKE                                                                      |
 | `/music_status`        | report the current MUKKE state                                                  |
 
 `/pause` and `/resume` affect Telegram notification delivery only. They do
 not stop motors or change an active drive. `/stop` remains the real emergency
 stop. `/photo` returns a Telegram photo when the default camera has a frame;
-otherwise it returns „Noch kein aktuelles Kamerabild“.
+otherwise it returns „Noch kein aktuelles Kamerabild“. `/map` renders the
+currently loaded occupancy map with `mapping/map_image.py` (x right, y up;
+green start, blue trail, red robot with heading) and answers „Es ist keine
+Karte geladen.“ when there is none. `/follow` needs lidar and pose
+detection, like the `follow` WebSocket command it uses.
 
 Setup on the Pi:
 

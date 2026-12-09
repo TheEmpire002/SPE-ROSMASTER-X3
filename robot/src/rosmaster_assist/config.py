@@ -11,6 +11,8 @@ from pathlib import Path
 TELEGRAM_SECRETS_PATH = Path(__file__).resolve().parents[2] / "telegram-secrets.json"
 TELEGRAM_TIMEOUT_S = 5.0
 TELEGRAM_MAX_MESSAGE_UTF16 = 4096
+# telegram's limit for photo captions (characters)
+TELEGRAM_MAX_CAPTION = 1024
 TELEGRAM_POLL_TIMEOUT_S = 25
 TELEGRAM_POLL_ERROR_DELAY_S = 5.0
 TELEGRAM_STATE_PATH = Path.home() / ".rosmaster" / "telegram-state.json"
@@ -18,6 +20,10 @@ TELEGRAM_COMMAND_POLL_S = 2.0
 TELEGRAM_PAUSE_COMMAND = "/pause"
 TELEGRAM_RESUME_COMMAND = "/resume"
 TELEGRAM_STATUS_COMMAND = "/status"
+# map png (mapping/map_image.py): small maps are scaled up by whole cells
+# until the longer side reaches about this size, telegram shrinks larger ones
+MAP_IMAGE_TARGET_PX = 1200
+MAP_IMAGE_MAX_SCALE = 8
 
 # --- Serial connection to the expansion board --------------------------------
 

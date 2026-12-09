@@ -49,6 +49,7 @@ from ..mapping.panorama import Panorama
 from ..mapping.photos import MapPhotos
 from ..mapping.room3d import Room3D
 from ..mapping.manager import MappingManager
+from ..mapping.map_image import render_png as render_map_png
 from ..mapping.web import create_mapping_router
 from ..interaction.behavior import Interaction
 from ..protocol import (
@@ -1583,10 +1584,32 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         frame = camera.latest()
         return frame if frame is not None else None
 
-    async def _telegram_command(name: str, args: str) -> str | None:
+    async def _telegram_map() -> tuple[bytes, str, str] | None:
+        occ_map = localization.occ_map
+        if occ_map is None:
+            return None
+        pose = localization.pose()
+        # drawn as a long polyline, so not in the event loop
+        png = await asyncio.to_thread(
+            render_map_png, occ_map, pose, localization.trail(), localization.start)
+        kind = "Live-Karte" if localization.live else "Karte"
+        name = f" \"{occ_map.name}\"" if occ_map.name else ""
+        where = "" if pose is not None else " (Position unbekannt)"
+        return png, "image/png", f"{kind}{name}{where}"
+
+    async def _telegram_command(name: str, args: str) -> str | tuple | None:
         if name == "/stop":
             accepted = await _issue_command("stop")
             return "Not-Stopp ausgeführt." if accepted else "Stopp konnte nicht ausgeführt werden."
+        if name in ("/follow", "/follow_start"):
+            if interaction is None or not interaction.available:
+                return "Folgen geht nur mit Lidar und Posenerkennung (siehe /interaktion/status)."
+            if not await _issue_command("follow"):
+                return "Folgen konnte nicht gestartet werden."
+            return "Folge der Person im Bild."
+        if name == "/map":
+            result = await _telegram_map()
+            return result if result is not None else "Es ist keine Karte geladen."
         if name in ("/follow_pause", "/follow_resume", "/follow_stop"):
             kind = name.removeprefix("/")
             accepted = await _issue_command(kind)
@@ -1606,10 +1629,12 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                 return "Musik wird abgespielt."
             except MukkeError as exc:
                 return str(exc)
-        if name == "/music_pause":
+        if name in ("/music_pause", "/music_resume"):
+            pause = name == "/music_pause"
             try:
-                await asyncio.to_thread(mukke.toggle_pause)
-                return "Musik umgeschaltet."
+                if not await asyncio.to_thread(mukke.set_paused, pause):
+                    return "Es läuft gerade keine Musik."
+                return "Musik pausiert." if pause else "Musik läuft weiter."
             except MukkeError as exc:
                 return str(exc)
         if name == "/music_stop":

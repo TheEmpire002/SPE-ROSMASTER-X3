@@ -318,6 +318,18 @@ class Mukke:
                 # While the voice is speaking: takes effect on resume.
                 self._interrupted["paused"] = not self._interrupted["paused"]
 
+    def set_paused(self, paused: bool) -> bool:
+        """Pause or continue explicitly; False if nothing is playing."""
+        with self._lock:
+            if self.running:
+                self._ipc(["set_property", "pause", bool(paused)])
+                return True
+            if self._interrupted is not None:
+                # while the voice is speaking: takes effect on resume
+                self._interrupted["paused"] = bool(paused)
+                return True
+            return False
+
     def set_volume(self, value: float) -> None:
         try:
             value = int(round(float(value)))

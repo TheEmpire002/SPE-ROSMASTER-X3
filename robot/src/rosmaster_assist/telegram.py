@@ -279,9 +279,10 @@ class CommandService:
             try:
                 if name == "/help":
                     response = (
-                        "Befehle: /status, /photo, /pause, /resume, /stop, "
-                        "/follow_pause, /follow_resume, /follow_stop, "
-                        "/play <YouTube-Link>, /music_pause, /music_stop, /music_status"
+                        "Befehle: /status, /photo, /map, /pause, /resume, /stop, "
+                        "/follow, /follow_pause, /follow_resume, /follow_stop, "
+                        "/play <YouTube-Link>, /music_pause, /music_resume, "
+                        "/music_stop, /music_status"
                     )
                 elif name == "/status" and self._on_status is not None:
                     response = self._run_async(self._on_status())
@@ -293,6 +294,11 @@ class CommandService:
                         send_photo(photo[0], photo[1])
                 elif name.startswith("/") and self._on_command is not None:
                     response = self._run_async(self._on_command(name, args))
+                    # image results (e.g. /map) come as (bytes, mime, caption)
+                    if isinstance(response, tuple):
+                        data, mime, caption = response
+                        send_photo(data, mime, caption=caption)
+                        response = None
             except TelegramError as exc:
                 response = str(exc)
             except Exception:
@@ -325,22 +331,31 @@ def set_notifications_paused(paused: bool) -> None:
         _write_state(state)
 
 
-def send_photo(data: bytes, mime: str = "image/jpeg") -> None:
-    """Send one JPEG or PNG frame to the configured chat."""
+def send_photo(data: bytes, mime: str = "image/jpeg", *, caption: str | None = None) -> None:
+    """Send one JPEG or PNG image to the configured chat."""
     if not isinstance(data, bytes) or not data:
         raise TelegramError("Bild ist leer")
     if mime not in ("image/jpeg", "image/png"):
         mime = "image/jpeg"
     token, chat_id = _credentials()
     boundary = "----rosmaster-" + uuid.uuid4().hex
+    filename = "bild.png" if mime == "image/png" else "bild.jpg"
     fields = (
         f"--{boundary}\r\n"
         "Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n"
         f"{chat_id}\r\n"
+    )
+    if caption:
+        fields += (
+            f"--{boundary}\r\n"
+            "Content-Disposition: form-data; name=\"caption\"\r\n\r\n"
+            f"{caption[:config.TELEGRAM_MAX_CAPTION]}\r\n"
+        )
+    fields = (fields + (
         f"--{boundary}\r\n"
-        "Content-Disposition: form-data; name=\"photo\"; filename=\"camera.jpg\"\r\n"
+        f"Content-Disposition: form-data; name=\"photo\"; filename=\"{filename}\"\r\n"
         f"Content-Type: {mime}\r\n\r\n"
-    ).encode("utf-8")
+    )).encode("utf-8")
     body = fields + data + f"\r\n--{boundary}--\r\n".encode("ascii")
     request = Request(
         f"https://api.telegram.org/bot{token}/sendPhoto",
