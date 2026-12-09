@@ -389,6 +389,15 @@ NAV_SAFETY_M = 0.25
 # longer routes); at 1.5 they take the short way and keep >= 0.32 m in 90 %
 NAV_PREFERRED_DISTANCE_M = 0.5
 NAV_WALL_COST = 1.5
+# random routes (healthbot, HEALTH_RANDOM_ROUTE): a smooth random surcharge of
+# up to this times the cell price, so a* picks a different reasonable route per
+# drive instead of always the same shortest one. 1.0 allows at most twice the
+# length in theory, in practice it only swaps between similar routes (other
+# door, other side of a table); 0 switches it off
+ROUTE_VARIETY = 1.0
+# size (m) of the random blobs: smaller only wiggles the path, larger than
+# the room gives one surcharge for everything and no choice
+ROUTE_VARIETY_SCALE_M = 1.0
 # If the goal lies in a wall or too close to one, it is moved up to this far
 # (m) to the nearest drivable spot.
 NAV_GOAL_SNAP_M = 0.6
@@ -983,11 +992,15 @@ CAMERA_HEIGHT = 480
 # resolution.
 CAMERA_FPS = 15
 
-# What the cameras themselves deliver at most: Logitech C270 and Orbbec
-# (color image) each manage 30 fps at 640x480 -- in low light the C270
-# lengthens the exposure and only reaches ~15. The camera runs at this rate;
-# CAMERA_FPS only throttles the fetching.
-CAMERA_MAX_FPS = 30
+# what the cameras themselves deliver at most: logitech c270 and orbbec
+# (color image) each manage 30 fps at 640x480, in low light the c270 only ~15
+CAMERA_HW_MAX_FPS = 30
+
+# capture rate the cameras run at (settings page, reopens the cameras).
+# every frame is read and jpeg-encoded even when nobody fetches it, so 30
+# cost most of the idle cpu (09.12.2026) and the stream only used 15 anyway;
+# CAMERA_FPS only throttles the fetching on top of this
+CAMERA_MAX_FPS = 15
 
 # JPEG quality 1..100. Below this the image gets mushy, above it gets large.
 CAMERA_QUALITY = 70
@@ -2225,6 +2238,17 @@ HEALTH_APPROACH_MIN_SPEED = 0.07
 # speed (m/s) of the healthbot's own drives (to the spot, viewpoints, home,
 # helper search); the autonomous limit AUTONOMOUS_MAX_SPEED still applies
 HEALTH_DRIVE_SPEED = 0.35
+# healthbot drives by map take a random reasonable route each time
+# (ROUTE_VARIETY) instead of always the same shortest one; False: shortest
+HEALTH_RANDOM_ROUTE = True
+# the healthbot stands still while it speaks: loud speech plus motor current
+# tripped the usb overcurrent every time it talked while nudging or leading
+# (robot log 09.12.2026), board, lidar and cameras then drop out. calls
+# while chasing a helper now stop it for the sentence; False: talk and drive
+HEALTH_QUIET_DRIVE = True
+# pause (s) after braking before a sentence starts, the ramp needs this long
+# to bring the wheels to a stop from the healthbot's speeds
+HEALTH_QUIET_SETTLE_S = 0.4
 # Highest turn rate (rad/s) for turning towards the person while closing in.
 # Small, so the robot does not sweep sideways past them.
 HEALTH_APPROACH_OMEGA_MAX = 0.3

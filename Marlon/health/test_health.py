@@ -396,7 +396,7 @@ class MapHoming(Homing):
     occ_map = None
 
     def start(self, target=None, angle=None, corridor=None, blocked_enough_m=0.0, speed=None,
-              goal_snap_m=None) -> bool:
+              goal_snap_m=None, route_seed=None) -> bool:
         if self.active:
             return False
         self._name = None

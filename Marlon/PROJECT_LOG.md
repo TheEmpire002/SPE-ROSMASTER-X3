@@ -1075,6 +1075,26 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Result:** Not tested locally (test on the robot); the files compile. The log shows „Person etwa X m entfernt -- fährt näher heran“ and „näher heran: <Grund> nach Y m“.
 - **Open:** On the robot: whether 1.1 m is a good distance for observing and talking, and whether the image estimate is roughly right (a body foreshortened towards the camera looks farther away, so it rather drives too close, the drive guard stops it).
 
+### 09.12.2026 – Crash investigation, camera frame rate, random healthbot routes (Marlon, with Claude)
+
+- **What:** (1) Looked into crashes when the healthbot runs and a fall is detected. (2) Cameras now capture at 15 fps by default; the rate is adjustable on the settings page ("Aufnahmerate der Kameras", 5..30, reopens the cameras on change). New constant `CAMERA_HW_MAX_FPS = 30` is the hardware limit, `CAMERA_MAX_FPS` is now the capture rate (default 15). (3) Each healthbot drive by map takes a random reasonable route (`ROUTE_VARIETY = 1.0`, `ROUTE_VARIETY_SCALE_M = 1.0`, switch `HEALTH_RANDOM_ROUTE` in `config.py`).
+- **Why:** (1) The whole Pi rebooted twice today: 14:32 during a healthbot drive to a reported person, 14:47 during a dance maneuver at ±1.4 m/s. The server log ends in null bytes (power cut before flush), no traceback. (2) The cameras read and JPEG-encoded every frame at 30 fps even without viewers, while the stream only used 15; this was most of the idle CPU. (3) A* is deterministic, so the healthbot always drove the same route.
+- **Changes:**
+  - Crash findings: the Pi has 16 GB RAM with ~1.5 GB used; the server averages ~70% of one core, peaks ~250%; 67 °C, no throttling. USB hub 1-1 re-enumerated ~94 times in 17 minutes (122 dropouts at idle). It carries the expansion board serial (ch341, motors), the USB microphone and the speaker. Conclusion: brownouts/power on that hub, not software overload; loud speech plus motor load during a fall alarm drops the board. Presenter mode is only a web page that opens streams per slide, and the detectors (pose, objects, people, depth) already run on demand only.
+  - Camera rate: `config.py` (`CAMERA_HW_MAX_FPS`, `CAMERA_MAX_FPS`), `settings.py` (new setting), `sensors/camera.py`, `api/server.py`.
+  - Random routes: `navigation/path_planning.py` adds a smooth, world-anchored random cost surcharge (value noise, up to `ROUTE_VARIETY` times the cell price, blob size `ROUTE_VARIETY_SCALE_M`). `health/procedure.py` and `navigation/homing.py` give each drive a random seed. The seed is fixed per drive, so replans and restarts after a drive loss keep the route; a new drive may take another door or the other side of a table. The surcharge only raises costs, so A* stays exact.
+- **Result:** Not yet tested on the robot (to be tested by the team).
+- **Problems:** The crash has no software trace; the cause is derived from the USB dropout counts and the log ending in null bytes.
+- **Open:** Hardware fix (recommended): plug the board serial directly into a Pi USB port, not into the hub with speaker and microphone; ideally use a powered hub; check the battery sag while driving (12.0 V at rest). On the robot: idle CPU at 15 fps, whether the routes vary as intended and still pass doors safely, and whether the reboots stop after the USB change.
+
+### 09.12.2026 – Healthbot stands still while it speaks (Marlon, with Claude)
+
+- **What:** The healthbot no longer drives while its voice is busy. Before each sentence it brakes along the ramp and waits `HEALTH_QUIET_SETTLE_S` (0.4 s); drive loops hold in `_tick` while a call-out plays, and map drives start only after the sentence. The clock for drive time limits stands still meanwhile, as on a drive loss. Switch: `HEALTH_QUIET_DRIVE` in `config.py`.
+- **Why:** Robot log of the 15:20 run: finding and observing the person worked, but every time it spoke while nudging or leading a helper ("Hallo! Hören Sie mich?", "Bitte folgen Sie mir"), the Pi reported a USB overcurrent within a second and board, lidar, cameras, microphone and speaker all dropped out. The volume was at 100 % (default 70). The server did not crash, the healthbot recovered after each dropout.
+- **Changes:** `health/procedure.py` (`_hold_for_voice`, `_until_quiet`, called from `_tick`, `_homing_drive` and `_speak`), `config.py`. Not inside `_drive`: a held command there reads as "drive guard holds", which the approach takes for "close enough to nudge". A voice stuck "busy" stops holding after `_SPEAK_MAX_S`.
+- **Result:** Not yet tested on the robot.
+- **Open:** Calls while chasing a walking helper now stop the robot for the sentence; check that it still catches up. Lower the volume back to 70 % as well.
+
 ## 3. Results and measurements
 
 | Topic                                                                | Result                                                                                                                                                                            | Source                                  |

@@ -394,9 +394,9 @@ class OpenCVCamera(CameraBase):
                 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-            # The camera always runs at full rate; throttling happens when
-            # fetching (CAMERA_FPS). That way a changed frame rate takes
-            # effect immediately without reopening the camera.
+            # capture rate from CAMERA_MAX_FPS, the settings page reopens the
+            # camera when it changes; CAMERA_FPS throttles the fetching on top
+            # and takes effect without reopening
             cap.set(cv2.CAP_PROP_FPS, config.CAMERA_MAX_FPS)
             # Buffer only one image: otherwise, with throttled fetching,
             # read() returns the oldest of several and the image lags behind.

@@ -33,6 +33,7 @@ import inspect
 import logging
 import math
 import os
+import random
 import time
 
 import numpy as np
@@ -139,6 +140,9 @@ class Healthbot:
         self._paused_s = 0.0
         self._lost_during = False
         self._loss_timer: asyncio.Task | None = None
+        # since when the voice has been busy without a break (monotonic), so a
+        # voice stuck "busy" does not park the robot for good
+        self._voice_busy_since: float | None = None
         # after a reconnect: waits for lidar, camera and map position (_recover)
         self._recover_task: asyncio.Task | None = None
         # the drive stayed away during the call for help: drive loops give up
@@ -641,11 +645,42 @@ class Healthbot:
             await asyncio.sleep(0.2)
 
     async def _tick(self) -> None:
-        """One step of a drive loop; waits while the drive is lost."""
+        """One step of a drive loop; waits while the drive is lost or the robot speaks."""
         await asyncio.sleep(_TICK_S)
         if self._drive_lost_at is not None:
             self._watchdog.stop()
             await self._wait_drive()
+        await self._until_quiet()
+
+    def _hold_for_voice(self) -> bool:
+        """Whether the robot should stand still because the voice is busy
+        (HEALTH_QUIET_DRIVE): loud speech and motor current together trip
+        the usb overcurrent on the X3 and drop board, lidar and cameras
+        (robot log 09.12.2026: every time it spoke while nudging or leading)"""
+        v = self._voice
+        if not config.HEALTH_QUIET_DRIVE or v is None or not getattr(v, "busy", False):
+            self._voice_busy_since = None
+            return False
+        now = time.monotonic()
+        if self._voice_busy_since is None:
+            self._voice_busy_since = now
+        return now - self._voice_busy_since < _SPEAK_MAX_S
+
+    async def _until_quiet(self) -> None:
+        """Brake along the ramp and wait while the voice is busy. the clock
+        for drive time limits stands still meanwhile, like on a drive loss.
+        not inside _drive: a held command there reads as "drive guard holds"
+        (approach and chase would take it for being close enough)"""
+        if not self._hold_for_voice():
+            return
+        begin = time.monotonic()
+        while self._hold_for_voice() and self._drive_lost_at is None:
+            self._halt()
+            await asyncio.sleep(_TICK_S)
+        # a drive loss during the wait pauses the clock itself from its start on
+        lost_at = self._drive_lost_at
+        end = time.monotonic() if lost_at is None else max(begin, min(time.monotonic(), lost_at))
+        self._paused_s += end - begin
 
     async def _homing_drive(self, start, watch=None, watch_reason: str = "") -> bool:
         """Run a homing drive begun by ``start()``; after a drive loss it starts
@@ -656,6 +691,8 @@ class Healthbot:
         """
         while True:
             await self._wait_drive()
+            # a call just made ("bitte folgen sie mir") ends before the drive starts
+            await self._until_quiet()
             self._lost_during = False
             if not start():
                 return False
@@ -986,6 +1023,10 @@ class Healthbot:
             self._spoken.append({"zeit": time.time(), "text": text, "gesagt": False})
             self._note(f"(kein Lautsprecher) „{text}“")
             return
+        if config.HEALTH_QUIET_DRIVE:
+            # brake first, speaker and motor current together trip the usb overcurrent
+            self._halt()
+            await asyncio.sleep(config.HEALTH_QUIET_SETTLE_S)
         # the speaker drops out with the usb resets: a sentence that did not
         # come out is said once more (robot test: nobody heard the question)
         for attempt in (1, 2):
@@ -1195,14 +1236,22 @@ class Healthbot:
 
         return watch
 
+    @staticmethod
+    def _route_seed() -> float | None:
+        """A fresh random route per drive (HEALTH_RANDOM_ROUTE), drawn once:
+        a restart after a drive loss keeps the route it began with"""
+        return random.uniform(0.0, 1000.0) if config.HEALTH_RANDOM_ROUTE else None
+
     def _drive_to(self, x: float, y: float, name: str, angle: float | None = None,
                   speed: float | None = None, blocked_enough_m: float = 0.0):
         """A start function for ``_homing_drive`` in the frame of the check."""
         speed = config.HEALTH_DRIVE_SPEED if speed is None else speed
         if self._by_map():
+            seed = self._route_seed()
             return lambda: self._homing.start(target=(x, y), angle=angle, corridor=self._corridor(),
                                               blocked_enough_m=blocked_enough_m, speed=speed,
-                                              goal_snap_m=config.HEALTH_GOAL_SNAP_M)
+                                              goal_snap_m=config.HEALTH_GOAL_SNAP_M,
+                                              route_seed=seed)
         return lambda: self._homing.start_to(x, y, tolerance=config.HEALTH_GOAL_TOLERANCE_M, name=name,
                                              blocked_enough_m=blocked_enough_m, speed=speed)
 
@@ -1259,13 +1308,14 @@ class Healthbot:
         if self._by_map() and getattr(self._homing, "map_ready", False):
             # by map back to where the check started: dead reckoning over a
             # longer drive through rooms would drift
+            seed = self._route_seed()
             if origin is not None:
                 start = lambda: self._homing.start(target=origin[:2], angle=origin[2],  # noqa: E731
                                                    corridor=self._corridor(),
-                                                   speed=config.HEALTH_DRIVE_SPEED)
+                                                   speed=config.HEALTH_DRIVE_SPEED, route_seed=seed)
             else:
                 start = lambda: self._homing.start(corridor=self._corridor(),  # noqa: E731
-                                                   speed=config.HEALTH_DRIVE_SPEED)
+                                                   speed=config.HEALTH_DRIVE_SPEED, route_seed=seed)
         else:
             x, y = origin[:2] if origin is not None else (0.0, 0.0)
             start = lambda: self._homing.start_to(x, y, name="Startpunkt",  # noqa: E731

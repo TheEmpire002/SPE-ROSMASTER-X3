@@ -1198,7 +1198,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
                 config.COLLISION_DISTANCE_M if "COLLISION_DISTANCE_M" in changed else None,
             )
             await hub.broadcast(collision_message(guard.state()))
-        if "CAMERA_RESOLUTION" in changed:
+        if "CAMERA_RESOLUTION" in changed or "CAMERA_MAX_FPS" in changed:
             for camera in cameras.values():
                 camera.reopen()
         if "VOLUME" in changed:
