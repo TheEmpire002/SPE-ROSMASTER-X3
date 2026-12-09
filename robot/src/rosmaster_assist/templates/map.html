@@ -81,6 +81,14 @@
     .legende { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 11px; }
     .legende i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
     .overlay { position: absolute; top: 12px; left: 12px; right: 12px; padding: 9px 12px; border-radius: 9px; border: 1px solid #2f5f9e; background: #13233aee; color: #cfe0fb; font-size: 13px; pointer-events: none; }
+    .map-tools { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
+    .map-tools button { padding: 7px 10px; min-width: 38px; background: #202a37ee; }
+    .map-tools button.aktiv { background: #1d4f8aee; }
+    .legend { position: absolute; left: 12px; bottom: 12px; display: flex; flex-wrap: wrap; gap: 4px 10px; max-width: calc(100% - 260px); padding: 6px 9px; border-radius: 9px; background: #101720cc; color: var(--muted); font-size: 11px; pointer-events: none; }
+    .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+    .tap-menu { position: absolute; z-index: 5; display: grid; gap: 5px; min-width: 190px; padding: 8px; border-radius: 10px; border: 1px solid var(--border); background: #18212ccc; backdrop-filter: blur(4px); box-shadow: 0 6px 18px #0008; }
+    .tap-menu[hidden] { display: none; }
+    .tap-menu button { text-align: left; padding: 8px 10px; }
     .overlay.frozen { border-color: #9a6a1f; background: #2b2213ee; color: #f5d9a8; }
     details.erst { border: 1px solid var(--border); border-radius: 9px; padding: 10px; }
     details.erst > summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
@@ -139,6 +147,30 @@
             <span>Die Karte beginnt, sobald der Roboter kurz stillsteht, und wächst bei jeder Fahrt.</span>
           </div>
           <div class="overlay" id="liveOverlay" hidden></div>
+          <div class="legend" id="legende">
+            <span><i style="background:#25b879"></i>Roboter</span>
+            <span><i style="background:#9be15d"></i>Ziel und Weg</span>
+            <span><i style="background:#ff6b8a"></i>Prüfstelle</span>
+            <span><i style="background:#ff4d6d"></i>Person am Boden</span>
+            <span><i style="background:#5ab0ff"></i>Person aufrecht</span>
+            <span><i style="background:#ffd166"></i>Helfer-Suchpunkt</span>
+            <span><i style="background:#c38bff"></i>Blickpunkt</span>
+            <span>Tippen: Menü · Ziehen: verschieben · Mausrad / zwei Finger: zoomen</span>
+          </div>
+          <div class="map-tools">
+            <button id="zoomRein" type="button" title="Vergrößern">+</button>
+            <button id="zoomRaus" type="button" title="Verkleinern">−</button>
+            <button id="zentrieren" type="button" title="Auf den Roboter zentrieren">◎</button>
+            <button id="folgen" type="button" title="Karte folgt dem Roboter">Folgen</button>
+            <button id="einpassen" type="button" title="Ganze Karte zeigen">⤢</button>
+          </div>
+          <div class="tap-menu" id="tapMenu" hidden>
+            <div class="help" id="tapOrt"></div>
+            <button type="button" data-aktion="ziel">➜ Hierhin fahren</button>
+            <button type="button" data-aktion="person">🧍 Person hier prüfen</button>
+            <button type="button" data-aktion="pose">⌖ Hier stehe ich</button>
+            <button type="button" data-aktion="zu">Abbrechen</button>
+          </div>
         </div>
       </section>
 
@@ -155,17 +187,20 @@
           </div>
 
           <div class="full">
-            <label>Karte nutzen</label>
-            <div class="ortung idle" id="ortungText">Keine Karte. Kartieren oder unten eine gespeicherte Karte laden.</div>
+            <label for="kartenWahl">Karte nutzen</label>
+            <select id="kartenWahl" aria-label="Gespeicherte Karte wählen" style="width:100%;margin-bottom:9px" disabled></select>
+            <div class="ortung idle" id="ortungText">Keine Karte. Kartieren oder oben eine gespeicherte Karte wählen.</div>
             <div class="button-row" style="margin-top:9px">
               <button id="zielModus" type="button" disabled>➜ Hierhin fahren</button>
               <button id="poseModus" type="button" disabled>⌖ Hier stehe ich</button>
+              <button id="personModus" type="button" disabled>🧍 Person prüfen</button>
             </div>
             <div class="button-row" style="margin-top:9px">
               <button id="heimButton" type="button" disabled>⌂ Zum Ausgangspunkt</button>
               <button id="zielStop" class="stop" type="button" disabled>■ Fahrt abbrechen</button>
             </div>
             <div class="help" id="modusHilfe" style="margin-top:7px"></div>
+            <div class="ortung idle" id="healthText" style="margin-top:7px" hidden></div>
           </div>
 
           <div class="full">
@@ -262,12 +297,6 @@
             <button id="saveButton" class="secondary" type="button" disabled>Karte speichern</button>
           </div>
 
-          <div class="full">
-            <label>Gespeicherte Karten</label>
-            <div id="savedMaps" class="saved-list"><div class="help">Noch keine gespeicherten Karten.</div></div>
-            <div class="help" style="margin-top:6px">Eine geladene Karte wird zur Hauptkarte und wächst beim Fahren weiter.</div>
-          </div>
-
           <div class="message full" id="message">Warte auf Verbindung zur Mapping-API.</div>
           <details class="log full" id="logBox" hidden>
             <summary>SLAM-Protokoll (letzte Zeilen)</summary>
@@ -340,6 +369,13 @@
       let ws = null;
       let reconnectTimer = null;
       let pointer = null;
+      // all pointers on the canvas (two of them: pinch zoom)
+      const touches = new Map();
+      let pinch = null;
+      // the map keeps the robot in the middle
+      let follow = false;
+      // where the tap menu was opened (canvas pixels)
+      let menuAt = null;
       let problemShown = false;
       let mappingActive = false;
       let driveActive = false;
@@ -423,6 +459,7 @@
         // SLAM running: keep its section open, it has the stop button
         if (active && !mappingActive) $('erstBox').open = true;
         mappingActive = active;
+        showMapChoice();
         // Map from an earlier run (e.g. in a second tab)? Discard it.
         if (mapPayload && s.started_at && (mapPayload.received_at || 0) < s.started_at) clearMap();
         if (s.fahrt) setDriveState(s.fahrt);
@@ -604,6 +641,24 @@
           ctx.lineWidth = 2 * dpr;
           ctx.strokeRect(sx - 6 * dpr, sy - 6 * dpr, 12 * dpr, 12 * dpr);
         }
+        // healthbot: the area it searches for the person, and its drive there
+        const health = localization.healthbot || {};
+        if (health.aktiv && health.ziel) {
+          const [hx, hy] = worldToCanvas(health.ziel[0], health.ziel[1]);
+          ctx.strokeStyle = '#ff6b8a';
+          ctx.fillStyle = '#ff6b8a22';
+          ctx.lineWidth = 2 * dpr;
+          ctx.beginPath();
+          ctx.arc(hx, hy, metersToPixels(health.radius_m || 1.5), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          drawDot(health.ziel[0], health.ziel[1], '#ff6b8a', 5);
+          const hd = health.fahrt || {};
+          if (o.pose && hd.aktiv && hd.weg && hd.weg.length) {
+            drawLine([[o.pose.x, o.pose.y], ...hd.weg], '#ff6b8a', 2.5, [7, 5]);
+          }
+        }
+        if (health.aktiv) drawHealthOverlay(health);
         const drive = localization.fahrt || {};
         const mappingDrive = localization.kartierfahrt || {};
         const route = drive.aktiv ? drive.weg : mappingDrive.weg;
@@ -636,6 +691,63 @@
       }
 
       // a small arrow per photo, pointing where the camera looked
+      // healthbot live: viewpoints, helper search points, the person on the floor, people seen
+      function drawHealthOverlay(health) {
+        for (const [x, y, reached] of health.blickpunkte || []) {
+          const [cx, cy] = worldToCanvas(x, y);
+          ctx.strokeStyle = '#c38bff';
+          ctx.fillStyle = reached ? '#c38bff' : '#c38bff33';
+          ctx.lineWidth = 2 * dpr;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 5 * dpr, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        const points = health.suchpunkte || [];
+        ctx.font = `${10 * dpr}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        points.forEach(([x, y], i) => {
+          const [cx, cy] = worldToCanvas(x, y);
+          const current = i === health.suchpunkt;
+          const done = health.suchpunkt != null && i < health.suchpunkt;
+          const s = (current ? 9 : 7) * dpr;
+          ctx.fillStyle = current ? '#ffd166' : done ? '#ffd16655' : '#ffd16622';
+          ctx.strokeStyle = '#ffd166';
+          ctx.lineWidth = (current ? 2.5 : 1.5) * dpr;
+          ctx.fillRect(cx - s, cy - s, 2 * s, 2 * s);
+          ctx.strokeRect(cx - s, cy - s, 2 * s, 2 * s);
+          ctx.fillStyle = current ? '#101720' : '#ffd166';
+          ctx.fillText(String(i + 1), cx, cy);
+        });
+        if (health.opfer) {
+          const [vx, vy] = worldToCanvas(health.opfer[0], health.opfer[1]);
+          const s = 8 * dpr;
+          ctx.strokeStyle = '#ff4d6d';
+          ctx.lineWidth = 3 * dpr;
+          ctx.beginPath();
+          ctx.moveTo(vx - s, vy - s); ctx.lineTo(vx + s, vy + s);
+          ctx.moveTo(vx + s, vy - s); ctx.lineTo(vx - s, vy + s);
+          ctx.stroke();
+        }
+        for (const p of health.personen || []) {
+          const [px, py] = worldToCanvas(p.x, p.y);
+          const upright = ['sitzt', 'steht', 'aufrecht'].includes(p.haltung);
+          const color = p.liegt ? '#ff4d6d' : upright ? '#5ab0ff' : '#c0c8d4';
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(px, py - 7 * dpr, 4 * dpr, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(px, py + 4 * dpr, 7 * dpr, Math.PI, 0);
+          ctx.fill();
+          if (p.haltung) {
+            ctx.fillStyle = '#e8eef6';
+            ctx.fillText(p.haltung, px, py + 16 * dpr);
+          }
+        }
+      }
+
       function drawPhotos() {
         if (!showPhotos || !mapPayload) return;
         const r = 7 * dpr;
@@ -816,10 +928,101 @@
         ctx.fillStyle = '#101720';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         if (!mapPayload) return;
+        const robot = ((localization || {}).ortung || {}).pose;
+        if (follow && robot) {
+          const [cx, cy] = worldToCanvas(robot.x, robot.y);
+          view.x += canvas.width / 2 - cx;
+          view.y += canvas.height / 2 - cy;
+        }
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(offscreen, view.x, view.y, offscreen.width * view.scale, offscreen.height * view.scale);
         drawPhotos();
         drawLocalization();
+        drawAim();
+        if (menuAt) drawDot(menuAt.x, menuAt.y, '#ffffff', 4);
+      }
+
+      // while aiming: where the tap lands and, when dragged, the direction
+      function drawAim() {
+        if (!pointer || !mode || pointer.curX == null || !mapPayload) return;
+        const sx = pointer.lokalX, sy = pointer.lokalY;
+        const dx = pointer.curX - sx, dy = pointer.curY - sy;
+        const dragged = Math.hypot(dx, dy) > 15 * dpr;
+        const color = mode === 'ziel' ? '#9be15d' : mode === 'person' ? '#ff6b8a' : '#25b879';
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color + '44';
+        ctx.lineWidth = 2 * dpr;
+        ctx.beginPath();
+        const health = (localization || {}).healthbot || {};
+        const r = mode === 'person' ? metersToPixels(health.radius_m || 1.5)
+          : Math.max(7 * dpr, metersToPixels(0.17));
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (dragged) {
+          const a = Math.atan2(dy, dx);
+          const len = Math.max(r * 1.8, 30 * dpr);
+          const ex = sx + Math.cos(a) * len, ey = sy + Math.sin(a) * len;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.lineTo(ex - Math.cos(a - 0.45) * 10 * dpr, ey - Math.sin(a - 0.45) * 10 * dpr);
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(ex - Math.cos(a + 0.45) * 10 * dpr, ey - Math.sin(a + 0.45) * 10 * dpr);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      function zoomAt(px, py, factor) {
+        const next = Math.min(30, Math.max(0.02, view.scale * factor));
+        const ratio = next / view.scale;
+        view.x = px - (px - view.x) * ratio;
+        view.y = py - (py - view.y) * ratio;
+        view.scale = next;
+      }
+
+      function setFollow(on) {
+        follow = on;
+        $('folgen').classList.toggle('aktiv', follow);
+      }
+
+      function centreRobot() {
+        const robot = ((localization || {}).ortung || {}).pose;
+        if (!robot || !mapPayload) { message('Keine Position des Roboters auf der Karte.', true); return; }
+        const [cx, cy] = worldToCanvas(robot.x, robot.y);
+        view.x += canvas.width / 2 - cx;
+        view.y += canvas.height / 2 - cy;
+        draw();
+      }
+
+      // tap menu: the same actions as the buttons on the right, at the tapped spot
+      function openTapMenu(cx, cy) {
+        const actions = { ziel: $('zielModus'), person: $('personModus'), pose: $('poseModus') };
+        if (Object.values(actions).every((b) => b.disabled)) return false;
+        const menu = $('tapMenu');
+        for (const b of menu.querySelectorAll('button[data-aktion]')) {
+          const source = actions[b.dataset.aktion];
+          if (source) b.disabled = source.disabled;
+        }
+        const [x, y] = canvasToWorld(cx, cy);
+        $('tapOrt').textContent = `Stelle (${x.toFixed(2)}, ${y.toFixed(2)})`;
+        menuAt = { x, y };
+        menu.hidden = false;
+        const wrap = $('canvasWrap').getBoundingClientRect();
+        const left = Math.min(cx / dpr + 10, wrap.width - menu.offsetWidth - 8);
+        const top = Math.min(cy / dpr + 10, wrap.height - menu.offsetHeight - 8);
+        menu.style.left = `${Math.max(8, left)}px`;
+        menu.style.top = `${Math.max(8, top)}px`;
+        draw();
+        return true;
+      }
+      function closeTapMenu() {
+        if ($('tapMenu').hidden) return;
+        $('tapMenu').hidden = true;
+        menuAt = null;
+        draw();
       }
 
       function setLocalization(d) {
@@ -842,6 +1045,7 @@
           text += ` · letzte Fahrt: ${drive.grund}`;
         }
         field.textContent = text;
+        showMapChoice();
         field.classList.toggle('idle', !o.karte);
         field.classList.toggle('unsicher', !!o.karte && !o.sicher);
         // Driving only with a confident pose; "Hier stehe ich" works with any map.
@@ -850,11 +1054,20 @@
         $('raumZiel').disabled = !canDrive;
         $('raumZielStop').disabled = !drive.aktiv;
         if (!canDrive && room.goalMode) setRoomGoal(false);
+        const health = d.healthbot;
         $('zielModus').disabled = !canDrive;
         $('heimButton').disabled = !canDrive;
         $('poseModus').disabled = !o.karte;
-        $('zielStop').disabled = !drive.aktiv;
+        $('personModus').disabled = !canDrive || !health || health.aktiv;
+        $('zielStop').disabled = !drive.aktiv && !(health && health.aktiv);
         if (mode === 'ziel' && !canDrive) setMode(null);
+        if (mode === 'person' && $('personModus').disabled) setMode(null);
+        const healthField = $('healthText');
+        healthField.hidden = !(health && health.aktiv);
+        if (health && health.aktiv) {
+          healthField.textContent = `Healthbot: ${health.schritt || health.zustand || 'läuft'}`
+            + (health.ziel ? ` · Punkt (${health.ziel[0].toFixed(2)}, ${health.ziel[1].toFixed(2)})` : '');
+        }
         if (mode === 'pose' && !o.karte) setMode(null);
         setLive(d.kartieren, o);
         const mission = (d.anker || {}).mission;
@@ -976,12 +1189,15 @@
         mode = mode === newMode ? null : newMode;
         $('zielModus').classList.toggle('aktiv', mode === 'ziel');
         $('poseModus').classList.toggle('aktiv', mode === 'pose');
+        $('personModus').classList.toggle('aktiv', mode === 'person');
         canvas.classList.toggle('zielen', !!mode);
         $('modusHilfe').textContent = mode === 'ziel'
           ? 'Auf die Karte tippen: Dorthin fährt er, auf einem Weg um Wände herum.'
           : mode === 'pose'
             ? 'Auf die Karte tippen, wo er steht -- mit Ziehen auch, wohin er schaut.'
-            : '';
+            : mode === 'person'
+              ? 'Auf die Karte tippen, wo die Person ist: Er fährt hin, sucht sie im Umkreis, spricht sie an und stupst sie an, wenn sie sich nicht regt.'
+              : '';
       }
 
       async function mapTapped(start, end) {
@@ -998,35 +1214,78 @@
           } else if (mode === 'pose') {
             setLocalization(await api('/api/mapping/pose', { method: 'POST', body: JSON.stringify(request) }));
             message('Suche die Lage an der gezeigten Stelle …');
+          } else if (mode === 'person') {
+            setLocalization(await api('/api/mapping/person', { method: 'POST', body: JSON.stringify(request) }));
+            message(`Healthbot fährt zu (${x.toFixed(2)}, ${y.toFixed(2)}) und sucht die Person.`);
           }
         } catch (error) { message(error.message, true); }
         setMode(null);
       }
 
-      canvas.addEventListener('pointerdown', (event) => {
+      function localPoint(event) {
         const rect = canvas.getBoundingClientRect();
+        return { x: (event.clientX - rect.left) * dpr, y: (event.clientY - rect.top) * dpr };
+      }
+      function pinchState() {
+        const [a, b] = [...touches.values()];
+        return { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+      }
+      canvas.addEventListener('pointerdown', (event) => {
+        closeTapMenu();
+        const local = localPoint(event);
+        touches.set(event.pointerId, local);
+        canvas.setPointerCapture(event.pointerId);
+        if (touches.size >= 2) {
+          // second finger: pinch zoom instead of a tap or pan
+          pinch = touches.size === 2 ? pinchState() : null;
+          pointer = null;
+          canvas.classList.remove('dragging');
+          draw();
+          return;
+        }
         pointer = {
           id: event.pointerId, x: event.clientX * dpr, y: event.clientY * dpr,
           originX: view.x, originY: view.y,
-          lokalX: (event.clientX - rect.left) * dpr, lokalY: (event.clientY - rect.top) * dpr,
+          lokalX: local.x, lokalY: local.y, curX: local.x, curY: local.y,
         };
-        canvas.setPointerCapture(event.pointerId);
         if (!mode) canvas.classList.add('dragging');
       });
       canvas.addEventListener('pointermove', (event) => {
+        if (touches.has(event.pointerId)) touches.set(event.pointerId, localPoint(event));
+        if (pinch && touches.size === 2) {
+          const p = pinchState();
+          zoomAt(p.mx, p.my, p.d / pinch.d);
+          if (!follow) {
+            view.x += p.mx - pinch.mx;
+            view.y += p.my - pinch.my;
+          }
+          pinch = p;
+          draw();
+          return;
+        }
         if (!pointer || pointer.id !== event.pointerId) return;
-        if (mode) return;  // do not pan while aiming
+        const local = localPoint(event);
+        pointer.curX = local.x;
+        pointer.curY = local.y;
+        if (mode) { draw(); return; }  // aiming: show the arrow, do not pan
+        const moved = Math.hypot(event.clientX * dpr - pointer.x, event.clientY * dpr - pointer.y);
+        if (moved < 6 * dpr) return;
+        if (follow) setFollow(false);
         view.x = pointer.originX + event.clientX * dpr - pointer.x;
         view.y = pointer.originY + event.clientY * dpr - pointer.y;
         draw();
       });
       function endPointer(event) {
-        if (pointer && !mode && showPhotos && event && event.type === 'pointerup') {
-          // a click (no pan) on a photo arrow opens it
+        if (event) touches.delete(event.pointerId);
+        if (touches.size < 2) pinch = null;
+        if (!pointer || (event && pointer.id !== event.pointerId)) return;
+        if (pointer && !mode && event && event.type === 'pointerup') {
+          // a click (no pan): a photo arrow opens the photo, elsewhere the tap menu
           const moved = Math.hypot(event.clientX * dpr - pointer.x, event.clientY * dpr - pointer.y);
-          if (moved < 6 * dpr) {
-            const p = photoAt(pointer.lokalX, pointer.lokalY);
+          if (moved < 6 * dpr && mapPayload) {
+            const p = showPhotos ? photoAt(pointer.lokalX, pointer.lokalY) : null;
             if (p) showPhoto(p);
+            else openTapMenu(pointer.lokalX, pointer.lokalY);
           }
         }
         if (pointer && mode && mapPayload && event && event.type === 'pointerup') {
@@ -1038,6 +1297,7 @@
         }
         pointer = null;
         canvas.classList.remove('dragging');
+        draw();  // clears the aiming preview
       }
       canvas.addEventListener('pointerup', endPointer);
       canvas.addEventListener('pointercancel', endPointer);
@@ -1047,15 +1307,31 @@
         const rect = canvas.getBoundingClientRect();
         const px = (event.clientX - rect.left) * dpr;
         const py = (event.clientY - rect.top) * dpr;
-        const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-        const next = Math.min(30, Math.max(0.02, view.scale * factor));
-        const ratio = next / view.scale;
-        view.x = px - (px - view.x) * ratio;
-        view.y = py - (py - view.y) * ratio;
-        view.scale = next;
+        closeTapMenu();
+        zoomAt(px, py, event.deltaY < 0 ? 1.12 : 1 / 1.12);
         draw();
       }, { passive: false });
-      canvas.addEventListener('dblclick', fitMap);
+      canvas.addEventListener('dblclick', () => { closeTapMenu(); setFollow(false); fitMap(); });
+      $('zoomRein').addEventListener('click', () => { zoomAt(canvas.width / 2, canvas.height / 2, 1.4); draw(); });
+      $('zoomRaus').addEventListener('click', () => { zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.4); draw(); });
+      $('zentrieren').addEventListener('click', centreRobot);
+      $('folgen').addEventListener('click', () => {
+        setFollow(!follow);
+        if (follow) centreRobot();
+      });
+      $('einpassen').addEventListener('click', () => { setFollow(false); fitMap(); });
+      $('tapMenu').addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-aktion]');
+        if (!button || button.disabled) return;
+        const at = menuAt;
+        closeTapMenu();
+        if (button.dataset.aktion === 'zu' || !at) return;
+        // the tap menu sends the spot like a tap in the matching mode
+        mode = button.dataset.aktion;
+        const [cx, cy] = worldToCanvas(at.x, at.y);
+        mapTapped({ x: cx, y: cy }, { x: cx, y: cy });
+      });
+      window.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeTapMenu(); });
       window.addEventListener('resize', resizeCanvas);
 
       async function refreshStatus() {
@@ -1063,41 +1339,59 @@
         catch (error) { message(`API nicht erreichbar: ${error.message}`, true); }
       }
 
+      // saved maps in the dropdown; the selected one is the map in use
+      let savedMaps = [];
+
+      function currentMapName() {
+        return (localization && localization.ortung && localization.ortung.name) || '';
+      }
+
+      function showMapChoice() {
+        const select = $('kartenWahl');
+        if (document.activeElement === select) return;  // do not jump while the user picks
+        const current = currentMapName();
+        const names = savedMaps.map((m) => m.name);
+        const options = [];
+        if (!names.includes(current)) {
+          options.push(['', !names.length ? 'Keine gespeicherten Karten'
+            : current ? `„${current}“ (nicht gespeichert)` : '– Karte wählen –']);
+        }
+        for (const name of names) options.push([name, name]);
+        const wanted = options.map(([v, t]) => v + '|' + t).join('/');
+        if (select.dataset.options !== wanted) {
+          select.replaceChildren(...options.map(([value, text]) => {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = text;
+            return option;
+          }));
+          select.dataset.options = wanted;
+        }
+        select.value = names.includes(current) ? current : '';
+        select.disabled = mappingActive || !names.length;
+        select.title = mappingActive ? 'Erst das Mapping stoppen'
+          : 'Eine gewählte Karte wird zur Hauptkarte und wächst beim Fahren weiter.';
+      }
+
       async function refreshSavedMaps() {
         try {
-          const maps = await api('/api/mapping/maps');
-          const container = $('savedMaps');
-          container.replaceChildren();
-          if (!maps.length) {
-            const empty = document.createElement('div');
-            empty.className = 'help';
-            empty.textContent = 'Noch keine gespeicherten Karten.';
-            container.append(empty);
-            return;
-          }
-          for (const item of maps) {
-            const row = document.createElement('div');
-            row.className = 'saved-item';
-            const name = document.createElement('span');
-            name.textContent = item.name;
-            const loadButton = document.createElement('button');
-            loadButton.type = 'button';
-            loadButton.textContent = 'Laden';
-            loadButton.title = 'Diese Karte laden und darin fahren';
-            loadButton.disabled = mappingActive;
-            loadButton.addEventListener('click', async () => {
-              message(`Lade Karte „${item.name}“ …`);
-              try {
-                await api('/api/mapping/laden', { method: 'POST', body: JSON.stringify({ name: item.name }) });
-                view.fitted = false;
-                message(`Karte „${item.name}“ geladen -- sie wächst beim Fahren weiter. Er sucht seine Lage an der letzten Stelle und am Ausgangspunkt -- klappt das nicht, mit „Hier stehe ich“ zeigen.`);
-              } catch (error) { message(error.message, true); }
-            });
-            row.append(name, loadButton);
-            container.append(row);
-          }
+          savedMaps = await api('/api/mapping/maps');
+          showMapChoice();
         } catch (error) { message(`Kartenliste: ${error.message}`, true); }
       }
+
+      $('kartenWahl').addEventListener('change', async (event) => {
+        const name = event.target.value;
+        event.target.blur();
+        if (!name || name === currentMapName()) { showMapChoice(); return; }
+        message(`Lade Karte „${name}“ …`);
+        try {
+          await api('/api/mapping/laden', { method: 'POST', body: JSON.stringify({ name }) });
+          view.fitted = false;
+          message(`Karte „${name}“ geladen -- sie wächst beim Fahren weiter. Er sucht seine Lage an der letzten Stelle und am Ausgangspunkt -- klappt das nicht, mit „Hier stehe ich“ zeigen.`);
+        } catch (error) { message(error.message, true); }
+        showMapChoice();
+      });
 
       function connectWebSocket() {
         const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1159,6 +1453,7 @@
 
       $('zielModus').addEventListener('click', () => setMode('ziel'));
       $('poseModus').addEventListener('click', () => setMode('pose'));
+      $('personModus').addEventListener('click', () => setMode('person'));
       $('zielStop').addEventListener('click', async () => {
         try { setLocalization(await api('/api/mapping/ziel/stop', { method: 'POST' })); }
         catch (error) { message(error.message, true); }
