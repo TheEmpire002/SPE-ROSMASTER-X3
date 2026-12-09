@@ -475,7 +475,10 @@ class Voice:
     def _speak_cloud(self, text: str) -> bool:
         """Speak with the cloud voice, from the cache if possible. False: Piper has to."""
         cloud = self._cloud
-        if cloud is None or not cloud.configured:
+        if cloud is None:
+            return False
+        if not cloud.configured:
+            cloud.remember(text)  # without a key: collect sentences for render_voice.py
             return False
         cancelled = self._cancelled
         path = cloud.cached(text)
@@ -485,6 +488,7 @@ class Voice:
             d = cloud.download(text)
             if d is None:  # paused after a failure: no waiting at all
                 cloud.count("piper_ersatz")
+                cloud.remember(text)  # warm-up renders it once the cloud is back
                 return False
             stream = d.chunks(config.VOICE_CLOUD_TIMEOUT_S, config.VOICE_CLOUD_STALL_S)
             try:

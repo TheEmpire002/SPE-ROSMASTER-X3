@@ -4,7 +4,7 @@
 
 Tested with a fake Azure server:
 
-* without a key only Piper speaks;
+* without a key only Piper speaks, but the sentence goes into the phrasebook;
 * the request: voice, escaped text, no leading silence;
 * the cache key changes with voice, rate, style and text;
 * a fetched sentence is played while it arrives and then cached;
@@ -126,6 +126,7 @@ def new_cloud(server, folder):
 c = new_cloud(Server(), "ohne")
 check("without a key not configured", not c.configured and c.status()["zustand"] == "kein Schlüssel", c.status())
 check("without a key Piper speaks", Player(c)._speak_cloud("Hallo") is False)
+check("without a key the sentence is noted for render_voice.py", c.phrases() == ["Hallo"], c.phrases())
 check("mock has no cloud", st.Voice(mock=True).status()["cloud"] is None)
 secrets.write_text(json.dumps({"key": "geheim", "region": "westeurope"}), encoding="utf-8")
 check("key from the secrets file", new_cloud(Server(), "x").configured)

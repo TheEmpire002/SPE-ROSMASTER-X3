@@ -249,7 +249,7 @@ class CloudVoice:
         except OSError as exc:
             log.warning("Cloud voice: cache not writable: %s", exc)
             return
-        self._remember(download.text)
+        self.remember(download.text)
         self._prune()
 
     def _prune(self) -> None:
@@ -283,7 +283,8 @@ class CloudVoice:
                     self._phrases = []
             return list(self._phrases)
 
-    def _remember(self, text: str) -> None:
+    def remember(self, text: str) -> None:
+        """Note a spoken sentence, also when piper spoke it: rendered later or on the pc"""
         self.phrases()
         with self._lock:
             # most recent last
@@ -291,6 +292,7 @@ class CloudVoice:
             self._phrases = book[-config.VOICE_CLOUD_PHRASEBOOK_MAX:]
             data = json.dumps(self._phrases, ensure_ascii=False, indent=0)
         try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
             temp = self._phrase_file().with_suffix(f".tmp{threading.get_ident()}")
             temp.write_text(data, encoding="utf-8")
             os.replace(temp, self._phrase_file())
