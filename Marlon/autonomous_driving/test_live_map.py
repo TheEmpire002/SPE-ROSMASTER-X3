@@ -124,6 +124,21 @@ w = lo_at(session, 1.0, 0.0)
 check("an established wall stays at least LO_MAX - SESSION_CHANGE_MAX",
       w >= config.LIVE_MAP_LO_MAX - config.LIVE_MAP_SESSION_CHANGE_MAX - 1e-6, f"{w:.2f}")
 check("... so it is never free in this session", w > config.LIVE_MAP_FREE_LO)
+check("a scan entirely behind an established wall is not written",
+      session.see_through_skipped >= 1, f"{session.see_through_skipped} skipped")
+
+# a few stray points behind the established wall at 1 m (the free fans of 10.12.)
+seen = LiveMapper()
+seen.load_array(lo, origin, res, "abc")
+wall_pts = np.array([[1.0, y] for y in np.linspace(-0.5, 0.5, 41)])
+stray = np.array([[2.5, y] for y in (-0.1, 0.0, 0.1)])
+for _ in range(20):
+    seen.integrate(np.vstack((wall_pts, stray)), pose)
+check("stray points behind an established wall: no free space behind it",
+      lo_at(seen, 1.6, 0.0) == 0 and lo_at(seen, 2.2, 0.0) == 0,
+      f"{lo_at(seen, 1.6, 0.0):.2f} / {lo_at(seen, 2.2, 0.0):.2f}")
+check("... and they are no hits", lo_at(seen, 2.5, 0.0) == 0)
+check("... but the room in front of the wall is still written", lo_at(seen, 0.5, 0.0) < 0)
 
 # --- ranges -------------------------------------------------------------------------------
 

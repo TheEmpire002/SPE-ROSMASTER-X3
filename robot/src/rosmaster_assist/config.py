@@ -522,6 +522,13 @@ LIVE_MAP_HIT_RANGE_M = 6.0
 # free space only along the first metres of each ray, ending before the hit
 LIVE_MAP_FREE_RANGE_M = 4.0
 LIVE_MAP_FREE_MARGIN_M = 0.10
+# a point more than this behind an established wall (sure at session start)
+# is a stray point or a wrong pose: its ray stops at the wall, it is no hit.
+# on the robot such points drew free fans through a real wall
+LIVE_MAP_SEE_THROUGH_M = 0.25
+# more than this share of a scan behind established walls: the pose is off,
+# the scan is not written at all
+LIVE_MAP_SEE_THROUGH_MAX_SHARE = 0.15
 # cells this sure at session start are established: changes count less and
 # are capped per session, so one bad session can weaken a wall to unknown but
 # never punch a free hole into it

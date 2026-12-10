@@ -1744,6 +1744,8 @@ außerhalb der bekannten Karte" otherwise).
   "name": "hauptkarte",
   "groesse_m": [12.0, 8.0],
   "aufnahmen": 412,
+  "durch_wand_punkte": 37,
+  "durch_wand_verworfen": 2,
   "eingefroren_mal": 2,
   "pausiert_von": [],
   "zu_gross": false,
@@ -1755,6 +1757,7 @@ außerhalb der bekannten Karte" otherwise).
 }
 ```
 
+`durch_wand_punkte`/`durch_wand_verworfen` (new 10.12.): lidar points dropped because they lay more than `LIVE_MAP_SEE_THROUGH_M` behind a wall that was established at session start, and scans not written because more than `LIVE_MAP_SEE_THROUGH_MAX_SHARE` of them did (pose off). Free rays stop at such walls.
 `bestaetigt`/`von`: confirmation progress. `wartet` (new 10.12.): only while
 `eingefroren`, what currently keeps the map from confirming again; `grund`
 stays the cause of the freeze. `pausiert_von`: who paused

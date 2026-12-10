@@ -96,6 +96,9 @@ class LiveMapper:
         self.changed = False                     # since the last save
         self.too_big = False
         self.scans_written = 0
+        # points behind established walls (dropped) and scans skipped for it
+        self.see_through_points = 0
+        self.see_through_skipped = 0
         self._ms = {"eintragen": 0.0, "schnappschuss": 0.0}
         if not config.LIVE_MAP_ENABLED:
             self.gate.state = ig.OFF
@@ -187,26 +190,40 @@ class LiveMapper:
         c, s = math.cos(pose[2]), math.sin(pose[2])
         wx = c * pts[:, 0] - s * pts[:, 1] + pose[0]
         wy = s * pts[:, 0] + c * pts[:, 1] + pose[1]
-        # every hit is written (one cell each, cheap): with only every n-th
-        # ray the walls get gaps, and points of the next scan land in unknown
-        # cells -- the gate would then never see enough known map
-        hit = r <= config.LIVE_MAP_HIT_RANGE_M
-        hx, hy = wx[hit], wy[hit]
-        # free rays cost a cell per step: only every n-th
-        k = max(1, int(math.ceil(len(pts) / config.LIVE_MAP_MAX_RAYS)))
-        wx, wy, r = wx[::k], wy[::k], r[::k]
-        # free space along each ray: up to just before the hit, at most FREE_RANGE
-        reach = np.minimum(r - config.LIVE_MAP_FREE_MARGIN_M, config.LIVE_MAP_FREE_RANGE_M)
-        steps = int(math.ceil(max(float(reach.max()), 0.0) / self.resolution))
-        t = np.arange(max(steps, 1)) * self.resolution
-        share = t[None, :] / np.maximum(r[:, None], 1e-6)
-        valid = t[None, :] < reach[:, None]
-        fx = pose[0] + share * (wx - pose[0])[:, None]
-        fy = pose[1] + share * (wy - pose[1])[:, None]
-        fx, fy = fx[valid], fy[valid]
         with self._lock:
             if self._lo is None:
                 self._new_grid(pose)
+            # a point far behind an established wall is a stray point or a wrong
+            # pose: on the robot such points drew free fans through a real wall
+            wall_t = self._wall_distance(pose, wx, wy, r)
+            through = (r - wall_t) > config.LIVE_MAP_SEE_THROUGH_M
+            if len(r) and through.mean() > config.LIVE_MAP_SEE_THROUGH_MAX_SHARE:
+                # much of the scan sees through known walls: the pose is off
+                self.see_through_skipped += 1
+                log.debug("Scan not written: %.0f %% of its points behind known walls",
+                          100 * through.mean())
+                return
+            self.see_through_points += int(through.sum())
+            # every hit is written (one cell each, cheap): with only every n-th
+            # ray the walls get gaps, and points of the next scan land in unknown
+            # cells -- the gate would then never see enough known map
+            hit = (r <= config.LIVE_MAP_HIT_RANGE_M) & ~through
+            hx, hy = wx[hit], wy[hit]
+            # free rays cost a cell per step: only every n-th
+            k = max(1, int(math.ceil(len(pts) / config.LIVE_MAP_MAX_RAYS)))
+            fwx, fwy, fr = wx[::k], wy[::k], r[::k]
+            # free space along each ray: up to just before the hit, at most
+            # FREE_RANGE, and never past an established wall
+            reach = np.minimum(fr - config.LIVE_MAP_FREE_MARGIN_M, config.LIVE_MAP_FREE_RANGE_M)
+            reach = np.where(through[::k], np.minimum(reach, wall_t[::k] - config.LIVE_MAP_FREE_MARGIN_M),
+                             reach)
+            steps = int(math.ceil(max(float(reach.max()), 0.0) / self.resolution))
+            t = np.arange(max(steps, 1)) * self.resolution
+            share = t[None, :] / np.maximum(fr[:, None], 1e-6)
+            valid = t[None, :] < reach[:, None]
+            fx = pose[0] + share * (fwx - pose[0])[:, None]
+            fy = pose[1] + share * (fwy - pose[1])[:, None]
+            fx, fy = fx[valid], fy[valid]
             xs = np.concatenate((fx, hx, [pose[0]]))
             ys = np.concatenate((fy, hy, [pose[1]]))
             if not self._ensure_inside(float(xs.min()), float(xs.max()),
@@ -225,6 +242,32 @@ class LiveMapper:
             self.scans_written += 1
             self.changed = True
         self._ms["eintragen"] = 1000.0 * (time.perf_counter() - started)
+
+    def _wall_distance(self, pose, wx, wy, r) -> np.ndarray:
+        """Per point: distance along its ray to the first established wall (inf: none; lock held).
+
+        established = a sure wall at session start (``_base``), so a wall seen
+        only in this session (a person standing there) never blocks the rays
+        that erase it again
+        """
+        out = np.full(len(r), np.inf)
+        if len(r) == 0:
+            return out
+        res = self.resolution
+        steps = int(math.ceil(float(r.max()) / res))
+        t = np.arange(1, max(steps, 1) + 1) * res      # from the cell next to the robot
+        share = t[None, :] / np.maximum(r[:, None], 1e-6)
+        x = pose[0] + share * (wx - pose[0])[:, None]
+        y = pose[1] + share * (wy - pose[1])[:, None]
+        h, w = self._base.shape
+        ix = np.floor((x - self._origin[0]) / res).astype(int)
+        iy = np.floor((y - self._origin[1]) / res).astype(int)
+        ok = (t[None, :] < r[:, None]) & (ix >= 0) & (iy >= 0) & (ix < w) & (iy < h)
+        wall = np.zeros(ok.shape, dtype=bool)
+        wall[ok] = self._base[iy[ok], ix[ok]] >= config.LIVE_MAP_ESTABLISHED_LO
+        crossed = wall.any(axis=1)
+        out[crossed] = t[wall[crossed].argmax(axis=1)]
+        return out
 
     def _clear_footprint(self, pose) -> None:
         """Cells under the robot are free, whatever the map said (lock held).
@@ -560,6 +603,8 @@ class LiveMapper:
             "name": self.name,
             "groesse_m": [round(size[0], 1), round(size[1], 1)] if size else None,
             "aufnahmen": self.scans_written,
+            "durch_wand_punkte": self.see_through_points,
+            "durch_wand_verworfen": self.see_through_skipped,
             "eingefroren_mal": g["eingefroren_mal"],
             "pausiert_von": g["pausiert_von"],
             "zu_gross": self.too_big,
