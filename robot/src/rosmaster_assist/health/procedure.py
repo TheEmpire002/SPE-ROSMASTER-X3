@@ -109,6 +109,10 @@ class Healthbot:
         # _help_info(); sync or async. while set, the emergency alert is not
         # forwarded to telegram as well, the callback sends the full report
         self.on_help = None
+        # set by the server: room_at(x, y) -> name of the room there (map frame) or None
+        self.room_at = None
+        # set by the server: in_corridor(x, y) -> True inside a corridor drawn on /map
+        self.in_corridor = None
         # where the check started (frame of the target), the way home leads there
         self._origin: tuple[float, float, float] | None = None
         self._task: asyncio.Task | None = None
@@ -1013,6 +1017,33 @@ class Healthbot:
             await self._make_room()
         return self._seen() or person
 
+    async def _close_in_by_map(self, person: dict) -> dict:
+        """A person found farther than HEALTH_CLOSE_PLAN_M: drive along a
+        planned route to about HEALTH_CLOSE_TARGET_M from them, then look for
+        them again; ``_close_in`` does the last bit. straight at them it drove
+        into chair rows (robot test 10.12.2026). Without a map, or nearer,
+        the person comes back unchanged."""
+        if config.HEALTH_CLOSE_PLAN_M <= 0.0 or not self._by_map():
+            return person
+        d = self._estimate_distance(person)
+        pose = self._frame_pose()
+        if d is None or pose is None or d <= config.HEALTH_CLOSE_PLAN_M:
+            return person
+        x, y = search.position(pose, person["winkel"], d)
+        self._note(f"Person etwa {d:.1f} m entfernt -- fährt über die Karte hin ({x:.2f}, {y:.2f})")
+        started = await self._homing_drive(self._drive_to(
+            x, y, "Person", tolerance_m=config.HEALTH_CLOSE_TARGET_M,
+            blocked_enough_m=config.HEALTH_BLOCKED_ENOUGH_M))
+        self._note(f"Fahrt zur Person: {self._homing.last_reason or ('beendet' if started else 'startet nicht')}")
+        await self._face_point(x, y)
+        again = await self._search_person(config.HEALTH_CLOSE_PLAN_SEARCH_S, down_only=am.down(person))
+        if again is None:
+            self._note("Person nach der Fahrt nicht wieder gefunden -- bleibt bei der ersten Sichtung")
+            return person
+        self._person = again
+        self._view = WIDE_VIEW if again.get("weit") else NEAR_VIEW
+        return again
+
     def _travelled(self, start: tuple[float, float, float]) -> float:
         x, y, _ = self._odometry.pose()
         return math.hypot(x - start[0], y - start[1])
@@ -1220,9 +1251,13 @@ class Healthbot:
         direction of the last evasive manoeuvre."""
         if self._target is None:
             return
+        await self._face_point(self._target["x"], self._target["y"])
+
+    async def _face_point(self, x: float, y: float) -> None:
+        """Turn towards a point in the frame of the check."""
         pose = self._frame_pose()
-        if pose is not None and math.hypot(self._target["x"] - pose[0], self._target["y"] - pose[1]) > 0.2:
-            bearing = math.atan2(self._target["y"] - pose[1], self._target["x"] - pose[0])
+        if pose is not None and math.hypot(x - pose[0], y - pose[1]) > 0.2:
+            bearing = math.atan2(y - pose[1], x - pose[0])
             await self._turn_by((math.degrees(bearing - pose[2]) + 180.0) % 360.0 - 180.0)
 
     def _spot_watch(self):
@@ -1256,15 +1291,30 @@ class Healthbot:
         return random.uniform(0.0, 1000.0) if config.HEALTH_RANDOM_ROUTE else None
 
     def _drive_to(self, x: float, y: float, name: str, angle: float | None = None,
-                  speed: float | None = None, blocked_enough_m: float = 0.0):
-        """A start function for ``_homing_drive`` in the frame of the check."""
+                  speed: float | None = None, blocked_enough_m: float = 0.0,
+                  random_route: bool = False, tolerance_m: float | None = None,
+                  reverse: bool = False):
+        """A start function for ``_homing_drive`` in the frame of the check.
+
+        The shortest route unless ``random_route`` (search drives, with
+        HEALTH_RANDOM_ROUTE): on the alarm drive a random one zig-zagged
+        through chair rows (robot test 10.12.2026). By map only:
+        ``tolerance_m`` arrived this close to the goal, ``reverse`` drives
+        backwards.
+        """
         speed = config.HEALTH_DRIVE_SPEED if speed is None else speed
         if self._by_map():
-            seed = self._route_seed()
+            seed = self._route_seed() if random_route else None
+            # only when set: older homing objects (and fakes) lack the arguments
+            extra: dict = {}
+            if tolerance_m is not None:
+                extra["tolerance_m"] = tolerance_m
+            if reverse:
+                extra["reverse"] = True
             return lambda: self._homing.start(target=(x, y), angle=angle, corridor=self._corridor(),
                                               blocked_enough_m=blocked_enough_m, speed=speed,
                                               goal_snap_m=config.HEALTH_GOAL_SNAP_M,
-                                              route_seed=seed)
+                                              route_seed=seed, **extra)
         return lambda: self._homing.start_to(x, y, tolerance=config.HEALTH_GOAL_TOLERANCE_M, name=name,
                                              blocked_enough_m=blocked_enough_m, speed=speed)
 
@@ -1288,7 +1338,7 @@ class Healthbot:
         for i, (x, y) in enumerate(points, 1):
             self._note(f"sucht im Bereich: Blickpunkt {i}/{len(points)} ({x:.2f}, {y:.2f})")
             angle = math.atan2(ty - y, tx - x)
-            started = await self._homing_drive(self._drive_to(x, y, "Blickpunkt", angle))
+            started = await self._homing_drive(self._drive_to(x, y, "Blickpunkt", angle, random_route=True))
             reason = self._homing.last_reason or ("beendet" if started else "startet nicht")
             self._viewpoints.append({"x": round(x, 2), "y": round(y, 2), "erreicht": bool(
                 started and getattr(self._homing, "arrived", True)), "grund": reason})
@@ -1320,15 +1370,14 @@ class Healthbot:
         origin = self._origin
         if self._by_map() and getattr(self._homing, "map_ready", False):
             # by map back to where the check started: dead reckoning over a
-            # longer drive through rooms would drift
-            seed = self._route_seed()
+            # longer drive through rooms would drift. the shortest way, no random route
             if origin is not None:
                 start = lambda: self._homing.start(target=origin[:2], angle=origin[2],  # noqa: E731
                                                    corridor=self._corridor(),
-                                                   speed=config.HEALTH_DRIVE_SPEED, route_seed=seed)
+                                                   speed=config.HEALTH_DRIVE_SPEED)
             else:
                 start = lambda: self._homing.start(corridor=self._corridor(),  # noqa: E731
-                                                   speed=config.HEALTH_DRIVE_SPEED, route_seed=seed)
+                                                   speed=config.HEALTH_DRIVE_SPEED)
         else:
             x, y = origin[:2] if origin is not None else (0.0, 0.0)
             start = lambda: self._homing.start_to(x, y, name="Startpunkt",  # noqa: E731
@@ -1393,6 +1442,7 @@ class Healthbot:
         self._view = WIDE_VIEW if person.get("weit") else NEAR_VIEW
         self._note(f"Person gefunden ({person['winkel']:+.0f}°"
                    f"{', feste Kamera' if self._view == WIDE_VIEW else ''})")
+        person = await self._close_in_by_map(person)
         person = await self._close_in(person)
         self._note(f"beobachtet {config.HEALTH_OBSERVE_S:.0f} s")
         history = await self._observe(config.HEALTH_OBSERVE_S)
@@ -1498,8 +1548,11 @@ class Healthbot:
         self._note(f"HILFE: {reason}", HELP)
         if self._verdict is None or self._verdict.get("stufe") != "notfall":
             self._verdict = {"stufe": "notfall", "punkte": am.count(self._checks), "text": reason}
+        info = self._help_info(reason)
         place = ""
-        if self._target is not None:
+        if info.get("room"):
+            place = f" in {info['room']}"
+        elif self._target is not None:
             place = f" bei ({self._target['x']:.1f}, {self._target['y']:.1f})"
         on_help = self.on_help
         await self._send("emergency", f"Healthbot: Person{place} braucht Hilfe – {reason}",
@@ -1507,7 +1560,7 @@ class Healthbot:
         if on_help is not None:
             # in the background: the telegram upload must not delay fetching help
             try:
-                result = on_help(self._help_info(reason))
+                result = on_help(info)
                 if inspect.isawaitable(result):
                     asyncio.ensure_future(result).add_done_callback(_log_callback_error)
             except Exception:
@@ -1575,8 +1628,20 @@ class Healthbot:
             "verdict": None if self._verdict is None else dict(self._verdict),
             "flagged": [c["text"] for c in self._checks.values() if c["zustand"] == am.FLAGGED],
             "person": None if person is None else (round(person[0], 2), round(person[1], 2)),
+            "room": self._room_of(person),
             "fetch_help": bool(config.HEALTH_FETCH_HELP),
         }
+
+    def _room_of(self, person: tuple[float, float] | None) -> str | None:
+        """Name of the labelled room at the person (map frame), None when unknown."""
+        room_at = self.room_at
+        if person is None or room_at is None:
+            return None
+        try:
+            return room_at(person[0], person[1]) or None
+        except Exception:  # the alert goes out with coordinates instead
+            log.exception("HEALTHBOT: room lookup failed")
+            return None
 
     def _place_of(self, person: dict) -> tuple[float, float] | None:
         pose = self._frame_pose()
@@ -1616,16 +1681,17 @@ class Healthbot:
             return p, good + 1
         return None, 0
 
-    async def _drive_watching(self, x: float, y: float, victim) -> dict | None:
+    async def _drive_watching(self, x: float, y: float, victim, random_route: bool = True) -> dict | None:
         """Drive to a search point and watch for a helper on the way. Someone
-        confirmed over a few frames ends the drive and is returned."""
+        confirmed over a few frames ends the drive and is returned.
+        ``random_route=False`` takes the shortest route."""
         seen: dict = {"p": None, "good": 0}
 
         def watch() -> bool:
             seen["p"], seen["good"] = self._confirm_helper(victim, seen["p"], seen["good"])
             return seen["p"] is not None and seen["good"] >= config.HEALTH_HELPER_CONFIRM_FRAMES
 
-        await self._homing_drive(self._drive_to(x, y, "Suchpunkt"), watch=watch,
+        await self._homing_drive(self._drive_to(x, y, "Suchpunkt", random_route=random_route), watch=watch,
                                  watch_reason="Person unterwegs gesehen")
         if seen["p"] is not None and seen["good"] >= config.HEALTH_HELPER_CONFIRM_FRAMES:
             return seen["p"]
@@ -1754,9 +1820,10 @@ class Healthbot:
         noticed them already. With a map: search points far from the person
         on the floor, in the order of a short drive around the walls from
         where the robot is now; in the first round the place where the check
-        started comes first (someone reported it from there). Each call
-        shifts the grid at random (HEALTH_RANDOM_ROUTE), so a new search or
-        round looks at other spots instead of replaying the same tour.
+        started comes first (someone reported it from there), then points in
+        a corridor drawn on /map (people walk there). Each call shifts the
+        grid at random (HEALTH_RANDOM_ROUTE), so a new search or round looks
+        at other spots instead of replaying the same tour.
         Without a map: the start place; only if it started here, right here.
         """
         pose = self._frame_pose()
@@ -1771,10 +1838,25 @@ class Healthbot:
                                               min_clearance=config.HEALTH_HELPER_POINT_MIN_CLEARANCE_M,
                                               offset=offset, first=first)
                 if points:
-                    return list(points)
+                    return self._corridor_first(list(points), first)
         if self._origin is not None and pose is not None and math.dist(self._origin[:2], pose[:2]) > 0.5:
             return [self._origin[:2]]
         return [None]
+
+    def _corridor_first(self, points: list[tuple[float, float]], first) -> list[tuple[float, float]]:
+        """The points in a labelled corridor before the others, each group in
+        its tour order; the start place stays in front."""
+        in_corridor = self.in_corridor
+        if in_corridor is None or not points:
+            return points
+        head = points[:1] if first is not None and math.dist(points[0], first[:2]) < 0.05 else []
+        rest = points[len(head):]
+        try:
+            flags = [bool(in_corridor(x, y)) for x, y in rest]
+        except Exception:  # the search goes on in tour order
+            log.exception("HEALTHBOT: corridor lookup failed")
+            return points
+        return head + [p for p, f in zip(rest, flags) if f] + [p for p, f in zip(rest, flags) if not f]
 
     async def _fetch_help(self) -> bool | None:
         """Find an upright person, ask them to follow, lead them to the victim.
@@ -1830,7 +1912,10 @@ class Healthbot:
                 x, y = stop
                 self._helper["punkt"] = points.index(stop)
                 self._note(f"sucht Helfer: Punkt {points.index(stop) + 1}/{len(points)} ({x:.2f}, {y:.2f})")
-                helper = await self._drive_watching(x, y, victim)
+                # back to where the check started the shortest way: someone
+                # reported it from there, a detour through the chairs only loses time
+                back = self._origin is not None and math.dist(stop, self._origin[:2]) < 0.05
+                helper = await self._drive_watching(x, y, victim, random_route=not back)
                 if helper is not None:
                     self._note("Person unterwegs gesehen -- hält an")
             if helper is None:
@@ -1858,17 +1943,36 @@ class Healthbot:
             return await self._lead(victim)
         return None
 
-    def _followed(self) -> bool:
-        return search.someone_behind(self._points(), config.HEALTH_FOLLOW_MAX_M, config.HEALTH_FOLLOW_HALF_DEG)
+    def _followed(self, reverse: bool = False) -> bool:
+        """Is the helper still there: the lidar sees something behind the
+        robot, or in front while it reverses; then an upright person near in
+        the camera counts too."""
+        points = self._points()
+        if not reverse:
+            return search.someone_behind(points, config.HEALTH_FOLLOW_MAX_M, config.HEALTH_FOLLOW_HALF_DEG)
+        if search.someone_ahead(points, config.HEALTH_FOLLOW_MAX_M, config.HEALTH_FOLLOW_HALF_DEG):
+            return True
+        for q in self._near_people() + self._wide_people():
+            if not am.down(q):
+                d = self._estimate_distance(q)
+                if d is not None and d <= config.HEALTH_FOLLOW_CAMERA_M:
+                    return True
+        return False
 
     async def _lead(self, victim) -> bool:
-        """Drive to the victim slowly while the helper follows (lidar behind).
+        """Drive to the victim slowly while the helper follows.
 
-        Nobody behind for HEALTH_FOLLOW_LOST_S: stop, call and wait. After
-        HEALTH_LEAD_TRIES calls it goes on alone. True if someone was still
-        following on arrival.
+        By map it reverses along the planned route (HEALTH_LEAD_REVERSE): the
+        helper stays in front of the robot, in view of the lidar and camera,
+        and it stops HEALTH_LEAD_STOP_M from the person. Without a map it
+        drives forward and the lidar watches behind. Nobody following for
+        HEALTH_FOLLOW_LOST_S: stop, call and wait. After HEALTH_LEAD_TRIES
+        calls it goes on alone. True if someone was still following on
+        arrival.
         """
-        self._note("führt den Helfer zur Person", LEAD)
+        reverse = config.HEALTH_LEAD_REVERSE and self._by_map()
+        self._helper["rueckwaerts"] = reverse
+        self._note("führt den Helfer zur Person" + (" (fährt rückwärts)" if reverse else ""), LEAD)
         await self._send("info", "Healthbot: führe Helfer zur Person")
         tries = 0
         alone = False
@@ -1876,11 +1980,14 @@ class Healthbot:
             await self._wait_drive()
             self._lost_during = False
             started = self._drive_to(victim[0], victim[1], "Person", speed=config.HEALTH_LEAD_SPEED,
-                                     blocked_enough_m=config.HEALTH_BLOCKED_ENOUGH_M)()
+                                     blocked_enough_m=config.HEALTH_BLOCKED_ENOUGH_M,
+                                     tolerance_m=config.HEALTH_LEAD_STOP_M if reverse else None,
+                                     reverse=reverse)()
             if not started:
                 self._note(f"Fahrt zur Person startet nicht: {self._homing.last_reason or '?'}")
                 break
-            # the helper stands in front at first, the robot turns before they are behind it
+            # forward the helper stands in front at first, the robot turns before
+            # they are behind it; reversing they need a moment to start walking
             grace = time.monotonic() + 2.0 * config.HEALTH_FOLLOW_LOST_S
             lost_since: float | None = None
             stalled = False
@@ -1888,7 +1995,7 @@ class Healthbot:
                 await asyncio.sleep(0.2)
                 if alone or time.monotonic() < grace or self._drive_lost_at is not None:
                     continue
-                if self._followed():
+                if self._followed(reverse):
                     lost_since = None
                     continue
                 lost_since = lost_since or time.monotonic()
@@ -1910,9 +2017,9 @@ class Healthbot:
                 continue
             self._note(f"niemand folgt -- ruft und wartet ({tries}/{config.HEALTH_LEAD_TRIES})")
             await self._speak(config.HEALTH_HELPER_WAIT_CALL, priority=True)
-            await self._wait_for_follower(config.HEALTH_LEAD_WAIT_S)
+            await self._wait_for_follower(config.HEALTH_LEAD_WAIT_S, reverse)
         self._note(f"bei der Person: {self._homing.last_reason or 'beendet'}")
-        followed = not alone and self._followed()
+        followed = not alone and self._followed(reverse)
         self._helper["gefolgt"] = followed
         if alone:
             await self._speak(config.HEALTH_ANNOUNCE_HELP, priority=True)
@@ -1920,11 +2027,11 @@ class Healthbot:
         await self._speak(config.HEALTH_HELPER_ARRIVED, priority=True)
         return True
 
-    async def _wait_for_follower(self, duration: float) -> bool:
+    async def _wait_for_follower(self, duration: float, reverse: bool = False) -> bool:
         end = time.monotonic() + duration
         while time.monotonic() < end:
-            # turn around would be nicer, but the rear lidar sees them anyway
-            if self._followed():
+            # forward the lidar sees them behind without turning round
+            if self._followed(reverse):
                 return True
             await asyncio.sleep(0.2)
         return False

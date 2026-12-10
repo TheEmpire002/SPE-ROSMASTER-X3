@@ -93,6 +93,8 @@ class MapControl:
         # photos with position (mapping/photos.py) and panoramas, set by the server
         self.photos = None
         self.panorama = None
+        # room and corridor names (mapping/labels.py), set by the server
+        self.labels = None
         # depth blocks in the map frame (mapping/room3d.py), set by the server
         self.room3d = None
         # drives by itself until a share of the walls is in 3d (mapping/coverage_scan.py)
@@ -601,6 +603,7 @@ class MapControl:
             "anker": {k: [round(v, 3) for v in a["pose"]] for k, a in self.crumbs.anchors.items()},
             "healthbot": self.healthbot.map_view() if self.healthbot is not None else None,
             "fotos": self.photos.brief() if self.photos is not None else None,
+            "beschriftungen": self.labels.brief() if self.labels is not None else None,
             "panorama": self.panorama.state() if self.panorama is not None else None,
             "raum3d": self.room3d.brief() if self.room3d is not None else None,
             "raumscan": self.scan.state() if self.scan is not None else None,

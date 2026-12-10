@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING
 from .. import config
 from ..protocol import DriveCommand
 from ..safety import SafetyWatchdog
+from ..safety.drive_guard import NO_LIDAR
 from . import avoidance
 from . import path_follower as pf
 from .odometry import Odometry
@@ -119,6 +120,9 @@ class Homing:
         # them it drives on the lidar alone as before
         self.depth = None
         self.obstacles = None
+        # furniture from the 3d map for the planner (callable, set by the
+        # server); without it paths come from the 2d map alone
+        self.furniture = None
         # stuck on something nobody sees: the lidar says it does not move
         self._progress = ProgressWatch(watchdog)
         self._stuck_count = 0
@@ -172,7 +176,8 @@ class Homing:
     def start(self, target: tuple[float, float] | None = None, angle: float | None = None,
               kind: str | None = None, corridor=None, fallback_points=None,
               blocked_enough_m: float = 0.0, speed: float | None = None,
-              goal_snap_m: float | None = None, route_seed: float | None = None) -> bool:
+              goal_snap_m: float | None = None, route_seed: float | None = None,
+              tolerance_m: float | None = None, reverse: bool = False) -> bool:
         """Begin homing or the drive to ``target`` (map frame, m).
 
         ``angle`` (radians): align like this at the goal. ``kind="zurueck"``:
@@ -186,6 +191,10 @@ class Homing:
         the nearest drivable spot (see ``path_planning.plan_path``).
         ``route_seed``: a random reasonable route instead of the shortest,
         kept for all replans of this drive (see ``path_planning.plan_path``).
+        ``tolerance_m``: arrived this close to the goal instead of
+        NAV_GOAL_TOLERANCE_M (a person as the goal: stop before them).
+        ``reverse``: drives backwards along the path, the back towards the
+        goal (leading a helper: the front lidar and camera stay on them).
         """
         if self.active:
             return False
@@ -205,6 +214,8 @@ class Homing:
         self._set_speed(speed)
         self._goal_snap = goal_snap_m
         self._route_seed = route_seed
+        self._follower.tolerance = config.NAV_GOAL_TOLERANCE_M if tolerance_m is None else float(tolerance_m)
+        self._follower.reverse = bool(reverse)
         self._by_map = self.map_ready
         if self._by_map:
             if target is None:
@@ -246,6 +257,8 @@ class Homing:
         self._path = []
         self._set_speed(speed)
         self._by_map = False
+        self._follower.tolerance = config.NAV_GOAL_TOLERANCE_M
+        self._follower.reverse = False
         self._set_goal(x, y, tolerance, name, blocked_enough_m)
         self._task = asyncio.create_task(self._drive())
         return True
@@ -606,13 +619,15 @@ class Homing:
                     self._shutdown(f"angekommen ({rest:.2f} m Restabweichung)")
                     return
 
-                # If it stands although it wants to drive (path blocked or the
-                # DriveGuard lets nothing through), it plans around it after
-                # a while.
+                # standing although it wants to drive (path blocked or the
+                # guard lets nothing through): plans around it after a while.
+                # a guard stop for missing lidar data is a gap in the stream,
+                # not an obstacle; counting it put fake blocks into chair rows
                 verdict = self._watchdog.last_check
                 blocked = (
                     state == pf.BLOCKED
-                    or (verdict is not None and verdict.share == 0.0 and not command.is_stop())
+                    or (verdict is not None and verdict.share == 0.0
+                        and verdict.reason != NO_LIDAR and not command.is_stop())
                 )
                 if state == pf.OFF_PATH or blocked:
                     rest = math.hypot(target[0] - pose[0], target[1] - pose[1])
@@ -845,6 +860,8 @@ class Homing:
         extra = {} if self._goal_snap is None else {"snap_m": self._goal_snap}
         if self._route_seed is not None:
             extra["route_seed"] = self._route_seed
+        if self.furniture is not None:
+            extra["furniture"] = self.furniture
         return self._planner.path(occ_map, (pose[0], pose[1]), target,
                                   [(s[0], s[1]) for s in self._blocks], self._corridor, **extra)
 

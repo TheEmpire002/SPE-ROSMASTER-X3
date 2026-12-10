@@ -17,6 +17,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .. import config
+from .labels import NO_MAP
 from .manager import MappingManager
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,17 @@ class PhotoAutoRequest(BaseModel):
 
 class ReturnRequest(BaseModel):
     ziel: str = Field(default="mission", pattern="^(mission|home)$")
+
+
+class LabelRequest(BaseModel):
+    """A room or corridor rectangle on the map (m, map frame), two opposite corners."""
+
+    name: str = Field(max_length=200)
+    art: str = "raum"
+    x0: float
+    y0: float
+    x1: float
+    y1: float
 
 
 class PanoramaRequest(BaseModel):
@@ -299,6 +311,32 @@ def create_mapping_router(manager: MappingManager | None = None, drive=None) -> 
         if not _photos().delete(photo_id):
             raise HTTPException(status_code=404, detail="Foto nicht gefunden.")
         return {"geloescht": photo_id}
+
+    # --- Room and corridor labels ---------------------------------------------------
+
+    def _labels():
+        labels = getattr(_control(), "labels", None)
+        if labels is None:
+            raise HTTPException(status_code=503, detail="Beschriftungen sind nicht eingerichtet.")
+        return labels
+
+    @router.get("/api/mapping/beschriftungen")
+    async def labels_list() -> dict[str, Any]:
+        return await run_in_threadpool(_labels().listing)
+
+    @router.post("/api/mapping/beschriftungen")
+    async def labels_add(request: LabelRequest) -> dict[str, Any]:
+        result = await run_in_threadpool(_labels().add, request.name, request.art,
+                                         request.x0, request.y0, request.x1, request.y1)
+        if isinstance(result, str):
+            raise HTTPException(status_code=409 if result == NO_MAP else 400, detail=result)
+        return result
+
+    @router.delete("/api/mapping/beschriftungen/{label_id}")
+    async def labels_delete(label_id: str) -> dict[str, Any]:
+        if not await run_in_threadpool(_labels().delete, label_id):
+            raise HTTPException(status_code=404, detail="Beschriftung nicht gefunden.")
+        return {"geloescht": label_id}
 
     @router.post("/api/mapping/panorama")
     async def panorama_start(request: PanoramaRequest | None = None) -> dict[str, Any]:

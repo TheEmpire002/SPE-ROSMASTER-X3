@@ -55,6 +55,9 @@ class PathFollower:
         self._from: tuple[float, float] | None = None
         self._page = 0.0
         self.rest_m = 0.0
+        # true: drives backwards along the path, the back turned to the next
+        # waypoint (leading a helper, the front stays on them)
+        self.reverse = False
 
     def apply(self, points, from_=None, goal_angle: float | None = None) -> None:
         """New path. ``from_``: where it starts (for the deviation from the first segment)."""
@@ -130,7 +133,9 @@ class PathFollower:
 
         omega = 0.0
         if self.rest_m > 0.5:
-            omega = max(-config.NAV_TURN_MAX, min(config.NAV_TURN_MAX, 1.0 * direction))
+            # reversing turns the back, not the front, into the driving direction
+            aim = _normalize(direction - math.pi) if self.reverse else direction
+            omega = max(-config.NAV_TURN_MAX, min(config.NAV_TURN_MAX, 1.0 * aim))
             if abs(omega) < 0.1:
                 omega = 0.0  # no jitter around driving straight
         return DriveCommand(speed * math.cos(new), speed * math.sin(new), omega), DRIVING

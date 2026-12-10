@@ -89,6 +89,8 @@ class World:
         # behind the robot once asked (``following``)
         self.extras = [dict(e) for e in (extras or [])]
         self.following = False
+        # true while the robot drives backwards: the follower walks in front
+        self.reverse = False
         # the wheels do not turn below this speed (m/s), like the real motors
         self.motor_min = 0.0
         # true while the wheels spin on the spot: odometry counts on, the
@@ -136,10 +138,11 @@ class World:
                 e["x"] += e["walk"][0] * dt
                 e["y"] += e["walk"][1] * dt
         if self.following:
+            gap = 0.7 if self.reverse else -0.7
             for e in self.extras:
                 if e.get("follows"):
-                    e["x"] = self.x - 0.7 * math.cos(self.th)
-                    e["y"] = self.y - 0.7 * math.sin(self.th)
+                    e["x"] = self.x + gap * math.cos(self.th)
+                    e["y"] = self.y + gap * math.sin(self.th)
 
     def speed(self) -> float:
         """Forward speed the wheels really drive."""
@@ -327,6 +330,9 @@ class Homing:
         self._length = 0.1
         self._goal = None
         self._name = None
+        # set by a map drive: arrives this far short, faces away when reversing
+        self._short = None
+        self._reverse = False
         self._end = 0.0
         self.last_reason = None
 
@@ -337,6 +343,8 @@ class Homing:
         self.speeds.append(speed)
         self._goal = (x, y)
         self._name = name
+        self._short = None
+        self._reverse = self.world.reverse = False
         self._length = self.durations.get(name, 0.1)
         self._end = time.monotonic() + self._length
         self._from = (self.world.x, self.world.y)
@@ -351,7 +359,8 @@ class Homing:
             if self.glide:
                 (x0, y0), (x1, y1) = self._from, self._goal
                 f = 1.0 - (self._end - time.monotonic()) / self._length
-                self.world.place(x0 + f * (x1 - x0), y0 + f * (y1 - y0), math.atan2(y1 - y0, x1 - x0))
+                th = math.atan2(y1 - y0, x1 - x0) + (math.pi if self._reverse else 0.0)
+                self.world.place(x0 + f * (x1 - x0), y0 + f * (y1 - y0), th)
             return True
         x, y = self._goal
         w = self.world
@@ -361,8 +370,10 @@ class Homing:
             w.update()
             d = max(1e-6, math.hypot(x - w.x, y - w.y))
             ux, uy = (x - w.x) / d, (y - w.y) / d
-            short = 0.0 if self._name in self.EXACT else 0.9
-            w.place(x - short * ux, y - short * uy, math.atan2(uy, ux))
+            short = self._short
+            if short is None:
+                short = 0.0 if self._name in self.EXACT else 0.9
+            w.place(x - short * ux, y - short * uy, math.atan2(uy, ux) + (math.pi if self._reverse else 0.0))
         self._goal = None
         self.last_reason = "angekommen"
         return False
@@ -384,6 +395,13 @@ class MapHoming(Homing):
         self.enough: list[float] = []
         self.corridors: list = []
         self.snaps: list = []
+        self.seeds: list = []
+        self.tolerances: list = []
+        self.reverses: list[bool] = []
+        # where the robot stood when each drive started
+        self.starts: list[tuple[float, float]] = []
+        # goal -> how far short of it the drive ends (default 0.9 m or the tolerance)
+        self.short_of: dict = {}
 
     @property
     def map_ready(self) -> bool:
@@ -398,10 +416,18 @@ class MapHoming(Homing):
     occ_map = None
 
     def start(self, target=None, angle=None, corridor=None, blocked_enough_m=0.0, speed=None,
-              goal_snap_m=None, route_seed=None) -> bool:
+              goal_snap_m=None, route_seed=None, tolerance_m=None, reverse=False) -> bool:
         if self.active:
             return False
         self._name = None
+        self.seeds.append(route_seed)
+        self.tolerances.append(tolerance_m)
+        self.world.update()
+        self.starts.append((self.world.x, self.world.y))
+        self.reverses.append(reverse)
+        goal = None if target is None else tuple(target)
+        self._short = self.short_of.get(goal, tolerance_m)
+        self._reverse = self.world.reverse = bool(reverse)
         self.speeds.append(speed)
         self.snaps.append(goal_snap_m)
         self.map_goals.append(None if target is None else tuple(target))
@@ -790,6 +816,39 @@ async def case_help_report() -> None:
     check("emergency alert still goes to the app", len(emergency) == 1, str(a.messages))
     check("emergency alert not forwarded to telegram",
           all(m.get("_telegram") is False for m in emergency), str(emergency))
+    check("no room known: report without room, alert with coordinates",
+          bool(reports) and reports[0]["room"] is None and "bei (" in emergency[0]["text"], str(emergency))
+
+    print("Needs help in a labelled room: alert and report name the room")
+    r = Setup("liegend", by_map=True)
+    room_reports: list[dict] = []
+    asked: list[tuple] = []
+
+    def room_at(x, y):
+        asked.append((x, y))
+        return "3.18" if math.dist((x, y), sim.STANDARD_LOCATION) < 2.0 else None
+
+    r.hb.on_help = room_reports.append
+    r.hb.room_at = room_at
+    check("starts", r.hb.start(*sim.STANDARD_LOCATION, "karte", frame="karte") is None)
+    await until_done_watching(r)
+    texts = [m["text"] for m in r.messages if m.get("level") == "emergency"]
+    check("alert names the room", len(texts) == 1 and "Person in 3.18 braucht Hilfe" in texts[0], str(texts))
+    check("report names the room", bool(room_reports) and room_reports[0]["room"] == "3.18", str(room_reports))
+    check("room looked up at the person on the map", bool(asked) and math.dist(asked[0], sim.STANDARD_LOCATION) < 1.0,
+          str(asked))
+
+    print("Room lookup breaks: the alert still goes out, with coordinates")
+    e = Setup("liegend", by_map=True)
+
+    def broken(x, y):
+        raise RuntimeError("labels gone")
+
+    e.hb.room_at = broken
+    check("starts", e.hb.start(*sim.STANDARD_LOCATION, "karte", frame="karte") is None)
+    await until_done_watching(e)
+    texts = [m["text"] for m in e.messages if m.get("level") == "emergency"]
+    check("alert with coordinates", len(texts) == 1 and "bei (" in texts[0], str(texts))
 
     print("Needs help without a map: person unknown, alert goes to telegram as before")
     b = Setup("liegend")
@@ -1131,6 +1190,9 @@ async def case_map_frame() -> None:
     check("no dead-reckoning goals", a.homing.goals == [], str(a.homing.goals))
     check("arrives when blocked close enough", a.homing.enough[0] == config.HEALTH_BLOCKED_ENOUGH_M,
           str(a.homing.enough))
+    check("there and home the shortest way, no random route", a.homing.seeds == [None, None],
+          str(a.homing.seeds))
+    check("nobody led, so never reversed", not any(a.homing.reverses), str(a.homing.reverses))
     check("target frame karte", (s["ziel"] or {}).get("rahmen") == "karte", str(s["ziel"]))
     steps = [e["text"] for e in s["timeline"]]
     check("looks into the face", "schaut der Person ins Gesicht" in steps, str(steps))
@@ -1155,6 +1217,10 @@ async def case_map_outside_area() -> None:
     check("searched the area by map, then home",
           goals[0] == point and goals[-1] == (0.0, 0.0) and len(goals) == 2 + config.HEALTH_VIEWPOINT_MAX,
           str(goals))
+    seeds = a.homing.seeds
+    check("random routes only between viewpoints",
+          seeds[0] is None and seeds[-1] is None
+          and all((s is not None) == config.HEALTH_RANDOM_ROUTE for s in seeds[1:-1]), str(seeds))
 
 
 async def case_map_refused() -> None:
@@ -1253,6 +1319,29 @@ def test_helper_stops_away() -> None:
     check("map: none near the person", all(math.dist(s, victim) >= config.HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M
                                             for s in stops if s is not None), str(stops))
     check("map: far means out of the room", config.HEALTH_HELPER_POINT_MIN_FROM_VICTIM_M >= 5.0)
+    # a corridor drawn on /map holding the last three points of the tour: they come first,
+    # the start place stays in front (grid not shifted, so both calls give the same points)
+    old_random = config.HEALTH_RANDOM_ROUTE
+    config.HEALTH_RANDOM_ROUTE = False
+    try:
+        a.hb._origin = (-6.0, 0.0, 0.0)
+        plain = a.hb._helper_stops(victim)
+        check("start place first", len(plain) > 4 and plain[0] == (-6.0, 0.0), str(plain[:3]))
+        corridor = set(plain[-3:])
+        a.hb.in_corridor = lambda x, y: (x, y) in corridor
+        stops = a.hb._helper_stops(victim)
+        check("corridor: its points next, the rest in tour order",
+              stops == plain[:1] + plain[-3:] + plain[1:-3], str(stops))
+
+        def broken(x, y):
+            raise RuntimeError("labels gone")
+
+        a.hb.in_corridor = broken
+        check("corridor lookup breaks: tour order", a.hb._helper_stops(victim) == plain)
+    finally:
+        config.HEALTH_RANDOM_ROUTE = old_random
+        a.hb.in_corridor = None
+        a.hb._origin = None
     # a single small room: nothing 5 m away, the fallback distance still gives points
     a.homing.occ_map = FakeMap()
     stops = a.hb._helper_stops((2.0, 0.0))
@@ -1308,6 +1397,10 @@ def test_search() -> None:
     check("the robot's own back is not someone", not search.someone_behind([(-0.15, 0.0)] * 3, 1.6, 30.0))
     check("too far is not following", not search.someone_behind([(-2.0, 0.0)] * 3, 1.6, 30.0))
     check("no scan, nobody behind", not search.someone_behind([], 1.6, 30.0))
+    check("someone ahead", search.someone_ahead([(0.7, 0.0)] * 3, 1.6, 30.0))
+    check("behind is not ahead", not search.someone_ahead(behind, 1.6, 30.0))
+    check("the robot's own front is not someone", not search.someone_ahead([(0.12, 0.0)] * 3, 1.6, 30.0))
+    check("too far is not ahead", not search.someone_ahead([(2.0, 0.0)] * 3, 1.6, 30.0))
     pts = search.search_points(FakeMap(), (0.25, 0.25), 1.0, 0.3, 50, avoid=(2.5, 0.5), avoid_m=1.2)
     check("search points keep away from the person", pts and all(math.dist(p, (2.5, 0.5)) >= 1.2 for p in pts)
           and len(pts) < 12, str(pts))
@@ -1679,6 +1772,108 @@ async def case_fetch_help() -> None:
             setattr(config, n, v)
 
 
+async def case_helper_route() -> None:
+    print("Helper search: back to the start the shortest way, the other points on a random route")
+    a = Setup("liegend", by_map=True)
+    a.hb._origin = (0.0, 0.0, 0.0)
+    a.hb._helper = {}
+    drives: list = []
+
+    async def drive_watching(x, y, victim, random_route=True):
+        drives.append(((x, y), random_route))
+        return None
+
+    async def look(victim, duration):
+        return None
+
+    setattr(a.hb, "_drive_watching", drive_watching)
+    setattr(a.hb, "_look_for_helper", look)
+    stops = [(0.0, 0.0), (4.0, 3.0)]
+    found = await a.hb._search_round(sim.STANDARD_LOCATION, stops, list(stops), a.hb._now() + 60.0)
+    check("nobody found", found is None, str(found))
+    check("start place shortest, then random", drives == [((0.0, 0.0), False), ((4.0, 3.0), True)], str(drives))
+
+
+async def case_close_in_by_map() -> None:
+    print("Person seen far away: drives over the map to about 1 m, then the last bit")
+    a = Setup("liegend", by_map=True)
+    # the drive to the spot ends 3 m short of the person
+    a.homing.short_of = {tuple(sim.STANDARD_LOCATION): 3.0}
+    a.hb.start(*sim.STANDARD_LOCATION, "karte", frame="karte")
+    await a.until_done(90.0)
+    s = a.hb.status()
+    check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
+    goals = a.homing.map_goals
+    check("spot, person, home", len(goals) == 3 and goals[0] == sim.STANDARD_LOCATION
+          and goals[-1] == (0.0, 0.0), str(goals))
+    if len(goals) == 3:
+        check("the planned goal lies near the person", math.dist(goals[1], sim.STANDARD_LOCATION) < 0.8,
+              str(goals[1]))
+        check("arrives about 1 m from the person", a.homing.tolerances[1] == config.HEALTH_CLOSE_TARGET_M,
+              str(a.homing.tolerances))
+        check("shortest route to the person", a.homing.seeds[1] is None, str(a.homing.seeds))
+    steps = [e["text"] for e in s["timeline"]]
+    check("noted the drive over the map", any("fährt über die Karte hin" in t for t in steps), str(steps))
+    if len(a.homing.starts) == 3:
+        # the drive home starts where the check ended
+        d = math.dist(a.homing.starts[2], sim.STANDARD_LOCATION)
+        check("checked the person from close by", d < 1.6, f"{d:.2f} m")
+
+    print("Person seen near: no extra drive over the map")
+    b = Setup("liegend", by_map=True)
+    b.hb.start(*sim.STANDARD_LOCATION, "karte", frame="karte")
+    await b.until_done(90.0)
+    check("only there and home", len(b.homing.map_goals) == 2, str(b.homing.map_goals))
+
+
+async def case_lead_reverse() -> None:
+    print("Fetches help by map: leads the helper driving backwards")
+    old = {n: getattr(config, n) for n in ("HEALTH_HELPER_LOOK_S", "HEALTH_HELPER_SEARCH_S")}
+    config.HEALTH_FETCH_HELP = True
+    config.HEALTH_HELPER_LOOK_S = 2.0 * math.pi / config.HEALTH_SEARCH_OMEGA + 1.0
+    config.HEALTH_HELPER_SEARCH_S = 40.0
+    try:
+        a = Setup("liegend", by_map=True, extras=[dict(_HELPER, follows=True)])
+        a.hb.start(*sim.STANDARD_LOCATION, "karte", frame="karte")
+        await a.until_done(120.0)
+        s = a.hb.status()
+        check("state hilfe", s["zustand"] == pr.HELP, s["zustand"] + " / " + s["schritt"])
+        check("asked the helper to follow", config.HEALTH_HELPER_CALL in a.voice.said, str(a.voice.said))
+        rev = [i for i, r in enumerate(a.homing.reverses) if r]
+        check("drove backwards to the person", bool(rev), str(a.homing.reverses))
+        if rev:
+            i = rev[-1]
+            check("reversed to the person", a.homing.map_goals[i] is not None
+                  and math.dist(a.homing.map_goals[i], sim.STANDARD_LOCATION) < 1.0, str(a.homing.map_goals))
+            check("stops short of the person", a.homing.tolerances[i] == config.HEALTH_LEAD_STOP_M,
+                  str(a.homing.tolerances))
+            check("shortest route while leading", a.homing.seeds[i] is None, str(a.homing.seeds))
+        ox, oy = sim.STANDARD_LOCATION
+        check("ends with the back to the person",
+              math.cos(math.atan2(oy - a.world.y, ox - a.world.x) - a.world.th) < -0.9,
+              f"{a.world.x:.2f}, {a.world.y:.2f}, {math.degrees(a.world.th):.0f} deg")
+        check("told the helper on arrival", config.HEALTH_HELPER_ARRIVED in a.voice.said, str(a.voice.said))
+        check("no music, a helper is there", not a.mukke.played)
+        r = check_record(a, "alarm")
+        if r:
+            h = r["helper"] or {}
+            check("record: followed, in reverse", h.get("gefolgt") is True and h.get("rueckwaerts") is True, str(h))
+
+        print("Fetches help by map: lead in reverse turned off, drives forward")
+        config.HEALTH_LEAD_REVERSE = False
+        b = Setup("liegend", by_map=True, extras=[dict(_HELPER, follows=True)])
+        b.hb.start(*sim.STANDARD_LOCATION, "karte", frame="karte")
+        await b.until_done(120.0)
+        check("never reversed", not any(b.homing.reverses), str(b.homing.reverses))
+        check("helper followed forward", b.hb.status()["zustand"] == pr.HELP
+              and config.HEALTH_HELPER_ARRIVED in b.voice.said, str(b.voice.said))
+    finally:
+        config.HEALTH_LEAD_REVERSE = True
+        config.HEALTH_FETCH_HELP = False
+        for n, v in old.items():
+            setattr(config, n, v)
+
+
 async def case_ghost_helper() -> None:
     print("Fetches help: the person on the floor looks upright from afar")
     old = {n: getattr(config, n) for n in ("HEALTH_HELPER_LOOK_S", "HEALTH_HELPER_SEARCH_S")}
@@ -1860,6 +2055,9 @@ async def run_all() -> None:
     await case_drive_lost()
     await case_drive_recovery()
     await case_fetch_help()
+    await case_lead_reverse()
+    await case_helper_route()
+    await case_close_in_by_map()
     await case_ghost_helper()
     await case_helper_on_the_way()
     await case_wheels_slip()

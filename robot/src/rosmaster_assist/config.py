@@ -198,6 +198,22 @@ LIDAR_ANGLE_OFFSET_DEG = -90.0
 LIDAR_MIN_M = 0.15
 LIDAR_MAX_M = 8.0
 
+# read the measurement stream in blocks and parse it here instead of the
+# rplidar library's per-point reads: those fell behind the stream by about 1 %,
+# so every ~30 s its 3000-byte buffer limit restarted the scan and the robot
+# was blind for ~2 s (robot log 09.12.: guard stops, pose jumps, map frozen).
+# False: the library's iter_scans as before
+LIDAR_BULK_READ = True
+# bytes per read (5 per measurement, the A1 sends ~10 kB/s): ~50 ms
+LIDAR_READ_CHUNK_BYTES = 500
+# no complete revolution within this time: the lidar counts as failed (the
+# service then reconnects)
+LIDAR_READ_TIMEOUT_S = 3.0
+# revolutions with fewer points are fragments (spin-up, resync)
+LIDAR_MIN_SCAN_POINTS = 60
+# log skipped old revolutions at most this often (s)
+LIDAR_SKIP_LOG_S = 60.0
+
 # --- Lidar-based localization -------------------------------------------------
 
 # Only within this distance of the starting point is the scan compared with
@@ -394,7 +410,36 @@ NAV_SAFETY_M = 0.25
 # longer routes); at 1.5 they take the short way and keep >= 0.32 m in 90 %
 NAV_PREFERRED_DISTANCE_M = 0.5
 NAV_WALL_COST = 1.5
-# random routes (healthbot, HEALTH_RANDOM_ROUTE): a smooth random surcharge of
+# cluttered spots (between chair rows and table legs, clearance below this
+# distance in m) cost up to NAV_OPEN_COST more per cell, so routes keep to the
+# open aisles and only turn into a row where the goal is. the map knows thin
+# legs only partly: a row that looks passable stopped the robot, the replan
+# went into the next row (robot log 10.12.). 0 switches it off
+NAV_OPEN_DISTANCE_M = 0.8
+NAV_OPEN_COST = 1.0
+# furniture from the 3d map (depth camera): the lidar at ~20 cm sees tables and
+# chairs only as a few leg dots, so the 2d map shows open floor across the
+# seating rows and the planner drew straight lines through them (robot log
+# 10.12.: the guard stopped, the replan went into the next row). the shown 3d
+# blocks between these heights (m above the floor, like the depth guard) count
+# as clearance like walls. False: plans from the 2d map alone
+NAV_USE_FURNITURE = True
+NAV_FURNITURE_MIN_Z_M = 0.08
+NAV_FURNITURE_MAX_Z_M = 0.40
+# a plan cell (NAV_PLAN_RESOLUTION_M) counts as furniture from this many blocks
+# on: a chair leg gives 10 or more, a stray depth pixel one or two (map 3.75: 2848
+# cells with any block, 2351 with 4 or more)
+NAV_FURNITURE_MIN_BLOCKS = 4
+# furniture is a soft obstacle: closer than NAV_SAFETY_M it costs half to all
+# of this per cell on top, instead of being a wall. routes keep to the aisles
+# and still reach a person lying between the rows; a moved chair or someone who
+# stood there while recording cannot close a door. 6 prefers a detour up to
+# about eight times the stretch through the row
+NAV_FURNITURE_COST = 6.0
+# the furniture is recomputed from the 3d map at most this often (s) while it
+# is growing (one pass over all blocks, ~0.2 s on the pi)
+NAV_FURNITURE_REFRESH_S = 10.0
+# random routes (healthbot search drives, HEALTH_RANDOM_ROUTE): a smooth random surcharge of
 # up to this times the cell price, so a* picks a different reasonable route per
 # drive instead of always the same shortest one. 1.0 allows at most twice the
 # length in theory, in practice it only swaps between similar routes (other
@@ -1356,6 +1401,16 @@ MAP_PHOTO_CAMERA = "orientierung"
 # camera images older than this (s) do not belong to the pose any more
 MAP_PHOTO_FRAME_MAX_AGE_S = 0.3
 
+# --- Room and corridor labels --------------------------------------------------------
+# details in mapping/labels.py: rectangles drawn on /map with a name ("3.18"),
+# the emergency report names the place with them ("Notfall in 3.18")
+# longest name; a door sign fits easily
+MAP_LABEL_NAME_MAX = 40
+# shortest side (m) of a rectangle, smaller ones are a slip of the finger
+MAP_LABEL_MIN_SIZE_M = 0.5
+# labels per map, keeps the file and the page small
+MAP_LABEL_MAX = 200
+
 # all-round panorama at a point (mapping/panorama.py): shots per turn (the
 # orbbec sees 66 deg, so 12 shots of 30 deg overlap by a third), rest after
 # each turn before the photo (s), size relative to the camera image, quality
@@ -2256,8 +2311,11 @@ HEALTH_APPROACH_MIN_SPEED = 0.07
 # speed (m/s) of the healthbot's own drives (to the spot, viewpoints, home,
 # helper search); the autonomous limit AUTONOMOUS_MAX_SPEED still applies
 HEALTH_DRIVE_SPEED = 0.35
-# healthbot drives by map take a random reasonable route each time
-# (ROUTE_VARIETY) instead of always the same shortest one; False: shortest
+# search drives of the healthbot by map (viewpoints, helper search points)
+# take a random reasonable route each time (ROUTE_VARIETY) instead of always
+# the same shortest one. the drive to the reported spot, to the person,
+# leading and home always take the shortest: random ones zig-zagged through
+# chair rows on the alarm drive (robot test 10.12.2026). False: all shortest
 HEALTH_RANDOM_ROUTE = True
 # the healthbot stands still while it speaks: loud speech plus motor current
 # tripped the usb overcurrent every time it talked while nudging or leading
@@ -2304,6 +2362,13 @@ HEALTH_CLOSE_MIN_M = 0.7
 HEALTH_CLOSE_MAX_S = 20.0
 HEALTH_CLOSE_SPEED = 0.2
 HEALTH_CLOSE_BACK_SPEED = 0.12
+# a person found farther than this (m) is first approached by map along a
+# planned route to about HEALTH_CLOSE_TARGET_M from them, then looked for again
+# (at most HEALTH_CLOSE_PLAN_SEARCH_S, s) before the last bit; straight at them
+# it drove into chair rows (robot test 10.12.2026). nearer, or without a map,
+# it closes in straight; 0 switches it off
+HEALTH_CLOSE_PLAN_M = 2.0
+HEALTH_CLOSE_PLAN_SEARCH_S = 8.0
 # distance from the depth camera first, it measures the person itself; without
 # a fresh image the smaller of lidar and image size (the lidar passes over
 # someone lying). the band in the person's direction: this share of the box
@@ -2498,6 +2563,7 @@ HEALTH_HELPER_STOP_CALL_S = 5.0
 HEALTH_HELPER_CHASE_S = 60.0
 # leading: speed (m/s); someone counts as following when the lidar sees
 # something within this distance (m) and half angle (degrees) behind the robot
+# (in front while it reverses, HEALTH_LEAD_REVERSE)
 HEALTH_LEAD_SPEED = 0.25
 HEALTH_FOLLOW_MAX_M = 1.6
 HEALTH_FOLLOW_HALF_DEG = 30.0
@@ -2506,6 +2572,15 @@ HEALTH_FOLLOW_HALF_DEG = 30.0
 HEALTH_FOLLOW_LOST_S = 3.0
 HEALTH_LEAD_WAIT_S = 10.0
 HEALTH_LEAD_TRIES = 3
+# leading by map it reverses to the person along the planned route: the front
+# lidar and the camera keep the helper in view (driving forward it lost them,
+# robot test 10.12.2026). it stops HEALTH_LEAD_STOP_M (m) from the person:
+# nothing looks down behind the robot and the lidar passes over someone lying.
+# without a map it drives forward. False: always forward
+HEALTH_LEAD_REVERSE = True
+HEALTH_LEAD_STOP_M = 1.2
+# reversing, an upright person this close (m) in the camera also counts as following
+HEALTH_FOLLOW_CAMERA_M = 2.5
 HEALTH_HELPER_CALL = ("Entschuldigung! Dort liegt eine Person und braucht Hilfe. "
                       "Bitte folgen Sie mir.")
 HEALTH_HELPER_WAIT_CALL = "Bitte folgen Sie mir!"

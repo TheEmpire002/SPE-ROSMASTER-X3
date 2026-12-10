@@ -236,6 +236,20 @@
           </div>
 
           <div class="full">
+            <label>Räume und Flure</label>
+            <div class="help" id="raumNamenText">Keine gespeicherte Karte -- Beschriftungen gehören immer zu einer Karte.</div>
+            <div class="button-row" style="margin-top:9px">
+              <input id="raumName" type="text" maxlength="40" placeholder="Name, z. B. 3.18" aria-label="Name des Raums oder Flurs">
+              <select id="raumArt" aria-label="Raum oder Flur" style="padding:10px 11px;border:1px solid var(--border);border-radius:8px;background:#101720;color:var(--text);font:inherit">
+                <option value="raum">Raum</option>
+                <option value="flur">Flur</option>
+              </select>
+            </div>
+            <button id="raumModus" class="secondary" type="button" style="margin-top:9px" disabled>▭ Rechteck auf die Karte ziehen</button>
+            <div id="raumNamenListe" class="saved-list" style="margin-top:7px"></div>
+          </div>
+
+          <div class="full">
             <label>3D-Karte</label>
             <div class="help" id="raumText">3D-Karte: keine Angaben.</div>
             <div class="button-row" style="margin-top:9px">
@@ -313,6 +327,8 @@
             <span><i style="background:#ff7ab6"></i>Missionsstart</span>
             <span><i style="background:#ffd166;border-radius:2px"></i>Foto (antippen)</span>
             <span><i style="background:#7ee0ff"></i>Panorama (antippen)</span>
+            <span><i style="background:#a0b4ff;border-radius:2px"></i>Raum</span>
+            <span><i style="background:#8fa3b8;border-radius:2px"></i>Flur</span>
           </div>
           <div class="help full">Mausrad: Zoom · Ziehen: Karte verschieben · Doppelklick: Ansicht einpassen · Mit „Hierhin fahren“ oder „Hier stehe ich“ auf die Karte tippen (beim Zeigen ziehen = Blickrichtung) · Ziele nur im schon gescannten Bereich</div>
         </div>
@@ -391,6 +407,10 @@
       let photoMap = null;
       let showPhotos = true;
       let openPhoto = null;
+      // room and corridor rectangles of the current map, reloaded when "stand" moves
+      let labels = [];
+      let labelStand = null;
+      let labelMap = null;
 
       function setDriveState(f) {
         driveActive = !!f.aktiv;
@@ -924,6 +944,84 @@
         } catch (error) { message(`Fotos: ${error.message}`, true); }
       }
 
+      async function syncLabels(b) {
+        if (!b) {
+          labels = [];
+          $('raumNamenText').textContent = 'Beschriftungen nicht eingerichtet.';
+          $('raumModus').disabled = true;
+          return;
+        }
+        $('raumModus').disabled = !b.karte;
+        if (!b.karte && mode === 'label') setMode(null);
+        $('raumNamenText').textContent = b.karte
+          ? `${b.anzahl} Räume und Flure in „${b.karte}“ -- ein Notfall wird mit dem Raum gemeldet („Notfall in 3.18“).`
+          : 'Keine gespeicherte Karte, in der er seine Lage kennt -- erst eine Karte laden.';
+        if (b.stand === labelStand && b.karte === labelMap) return;
+        labelStand = b.stand;
+        labelMap = b.karte;
+        await loadLabels();
+      }
+
+      async function loadLabels() {
+        try {
+          labels = (await api('/api/mapping/beschriftungen')).beschriftungen || [];
+        } catch (error) {
+          message(`Beschriftungen: ${error.message}`, true);
+          return;
+        }
+        $('raumNamenListe').replaceChildren(...labels.map((b) => {
+          const item = document.createElement('div');
+          item.className = 'saved-item';
+          const text = document.createElement('span');
+          text.textContent = `${b.name} · ${b.art === 'flur' ? 'Flur' : 'Raum'} · `
+            + `${(b.x1 - b.x0).toFixed(1)} × ${(b.y1 - b.y0).toFixed(1)} m`;
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = '✕';
+          del.title = 'Beschriftung löschen';
+          del.addEventListener('click', async () => {
+            if (!window.confirm(`„${b.name}“ löschen?`)) return;
+            try {
+              await api(`/api/mapping/beschriftungen/${encodeURIComponent(b.id)}`, { method: 'DELETE' });
+              message(`„${b.name}“ gelöscht.`);
+              loadLabels();
+            } catch (error) { message(error.message, true); }
+          });
+          item.append(text, del);
+          return item;
+        }));
+        draw();
+      }
+
+      function drawLabels() {
+        if (!labels.length || !mapPayload) return;
+        ctx.save();
+        ctx.font = `600 ${12 * dpr}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const b of labels) {
+          const [ax, ay] = worldToCanvas(b.x0, b.y0);
+          const [bx, by] = worldToCanvas(b.x1, b.y1);
+          const x = Math.min(ax, bx), y = Math.min(ay, by);
+          const w = Math.abs(bx - ax), h = Math.abs(by - ay);
+          const color = b.art === 'flur' ? '#8fa3b8' : '#a0b4ff';
+          ctx.fillStyle = color + '1f';
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5 * dpr;
+          ctx.setLineDash([6 * dpr, 4 * dpr]);
+          ctx.fillRect(x, y, w, h);
+          ctx.strokeRect(x, y, w, h);
+          // dark outline keeps the name readable on walls and free space
+          ctx.setLineDash([]);
+          ctx.lineWidth = 3 * dpr;
+          ctx.strokeStyle = '#101720';
+          ctx.strokeText(b.name, x + w / 2, y + h / 2);
+          ctx.fillStyle = color;
+          ctx.fillText(b.name, x + w / 2, y + h / 2);
+        }
+        ctx.restore();
+      }
+
       function draw() {
         if (!canvas.width || !canvas.height) return;
         if (!$('panoAnsicht').hidden) return;
@@ -938,6 +1036,7 @@
         }
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(offscreen, view.x, view.y, offscreen.width * view.scale, offscreen.height * view.scale);
+        drawLabels();
         drawPhotos();
         drawLocalization();
         drawAim();
@@ -949,6 +1048,16 @@
         if (!pointer || !mode || pointer.curX == null || !mapPayload) return;
         const sx = pointer.lokalX, sy = pointer.lokalY;
         const dx = pointer.curX - sx, dy = pointer.curY - sy;
+        if (mode === 'label') {
+          ctx.save();
+          ctx.strokeStyle = '#a0b4ff';
+          ctx.fillStyle = '#a0b4ff33';
+          ctx.lineWidth = 2 * dpr;
+          ctx.fillRect(Math.min(sx, pointer.curX), Math.min(sy, pointer.curY), Math.abs(dx), Math.abs(dy));
+          ctx.strokeRect(Math.min(sx, pointer.curX), Math.min(sy, pointer.curY), Math.abs(dx), Math.abs(dy));
+          ctx.restore();
+          return;
+        }
         const dragged = Math.hypot(dx, dy) > 15 * dpr;
         const color = mode === 'ziel' ? '#9be15d' : mode === 'person' ? '#ff6b8a' : '#25b879';
         ctx.save();
@@ -1082,6 +1191,7 @@
             ? `Missionsstart gesetzt · ${(d.brotkrumen || []).length ? 'Spur wird aufgezeichnet' : 'noch keine Spur'}`
             : 'Missionsstart setzen, losfahren -- „Zurück“ fährt auf der gefahrenen Spur dorthin zurück.';
         syncPhotos(d.fotos);
+        syncLabels(d.beschriftungen);
         syncRoom3d(d.raum3d, o);
         syncScan(d.raumscan, o);
         syncPanorama(d.panorama, o, canDrive);
@@ -1195,6 +1305,7 @@
         $('zielModus').classList.toggle('aktiv', mode === 'ziel');
         $('poseModus').classList.toggle('aktiv', mode === 'pose');
         $('personModus').classList.toggle('aktiv', mode === 'person');
+        $('raumModus').classList.toggle('aktiv', mode === 'label');
         canvas.classList.toggle('zielen', !!mode);
         $('modusHilfe').textContent = mode === 'ziel'
           ? 'Auf die Karte tippen: Dorthin fährt er, auf einem Weg um Wände herum.'
@@ -1202,11 +1313,25 @@
             ? 'Auf die Karte tippen, wo er steht -- mit Ziehen auch, wohin er schaut.'
             : mode === 'person'
               ? 'Auf die Karte tippen, wo die Person ist: Er fährt hin, sucht sie im Umkreis, spricht sie an und holt Hilfe, wenn sie nicht reagiert.'
-              : '';
+              : mode === 'label'
+                ? 'Auf der Karte ein Rechteck über den Raum oder Flur ziehen.'
+                : '';
       }
 
       async function mapTapped(start, end) {
         const [x, y] = canvasToWorld(start.x, start.y);
+        if (mode === 'label') {
+          const [x1, y1] = canvasToWorld(end.x, end.y);
+          const body = { name: $('raumName').value.trim(), art: $('raumArt').value, x0: x, y0: y, x1, y1 };
+          try {
+            const b = await api('/api/mapping/beschriftungen', { method: 'POST', body: JSON.stringify(body) });
+            message(`„${b.name}“ eingetragen.`);
+            $('raumName').value = '';
+            loadLabels();
+          } catch (error) { message(error.message, true); }
+          setMode(null);
+          return;
+        }
         const dx = end.x - start.x;
         const dy = end.y - start.y;
         // Dragged: direction from tap to release (image y points down).
@@ -1459,6 +1584,15 @@
       $('zielModus').addEventListener('click', () => setMode('ziel'));
       $('poseModus').addEventListener('click', () => setMode('pose'));
       $('personModus').addEventListener('click', () => setMode('person'));
+      $('raumModus').addEventListener('click', () => {
+        if (mode !== 'label' && !$('raumName').value.trim()) {
+          message('Erst einen Namen eingeben, z. B. 3.18.', true);
+          $('raumName').focus();
+          return;
+        }
+        setMode('label');
+        if (mode === 'label') message('Rechteck über den Raum oder Flur ziehen …');
+      });
       $('zielStop').addEventListener('click', async () => {
         try { setLocalization(await api('/api/mapping/ziel/stop', { method: 'POST' })); }
         catch (error) { message(error.message, true); }

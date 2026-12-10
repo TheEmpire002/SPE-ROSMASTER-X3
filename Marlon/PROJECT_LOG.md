@@ -1678,3 +1678,17 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **Why:** The room light will be off, some text was hard to read; the audience should see what we built, not the Yahboom parts.
 - **Result:** `test_health.py` (new: depth distance, settling at 1 m from too close/too far, face tilt), `test_fall_link.py` pass; slides checked with headless renders.
 - **Open:** Try the 1 m distance and the help map with the way on the robot; look at the contrast on the real projector.
+
+### 10.12.2026 – Alarm drive the shortest way, leading in reverse, room labels (Marlon, with Claude)
+
+- **What:** Follow-up to the robot test of 10.12. (fall alarm in a seminar room with rows of tables and chairs):
+  - Shortest route for the alarm drive: random routes (E17) only for search drives (viewpoints, helper search points). To the spot, to the person, leading, home and back to where the check started now always take the shortest route.
+  - Furniture in the planner: tables and chairs from the 3D map count as soft obstacles, routes keep to the open aisles.
+  - Close-in by map: a person farther than 2 m is approached along a planned route to about 1 m, then the last bit straight.
+  - Leading in reverse: with a map the robot reverses to the person, so the front lidar and the camera keep the helper in view; it stops 1.2 m short.
+  - Lidar read in blocks: the rplidar library fell behind the stream and restarted the scan about every 30 s (robot blind for ~2 s). A guard stop for a missing scan no longer counts as "blocked", so no detour into the next row.
+  - Room and corridor labels: on `/map` a rectangle with a name ("3.18", "Flur 3. OG") is drawn over the stored map afterwards. The emergency alert and the Telegram report say "NOTFALL in 3.18"; the helper search drives to points in labelled corridors first.
+  - Left drift when reversing: no motor trim, because a trim would make the encoder odometry report false turns. Map drives are corrected by the lidar pose; only short moves without a map drift a little.
+- **Why:** In the test the way to the person was shown correctly on the map, but the robot drove criss-cross into the chair rows, closed in straight through the rows and lost the helper while leading. Rooms should be named in the alarm.
+- **Result:** Decision E21, `docs/api.md` updated. New tests `test_map_labels.py` (43 checks), `test_furniture.py`, `test_lidar_stream.py`; `test_health.py` with close-in by map, reverse leading, room in the alert, corridor first and the shortest way back to the start. Labels checked on the mock server. Full suite 32/33: all test scripts pass except `test_telegram.py` (markdown library missing on this computer, not related).
+- **Open:** Robot test in the seminar room: alarm drive, close-in, leading in reverse with a helper. Draw the rooms and the corridor on the stored map.

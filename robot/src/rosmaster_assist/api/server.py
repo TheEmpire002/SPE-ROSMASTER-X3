@@ -48,6 +48,7 @@ from ..mapping.live_mapper import LiveMapper
 from ..mapping.live_store import LiveStore
 from ..mapping.coverage_scan import CoverageScan
 from ..mapping.panorama import Panorama
+from ..mapping.labels import MapLabels
 from ..mapping.photos import MapPhotos
 from ..mapping.room3d import Room3D
 from ..mapping.manager import MappingManager
@@ -569,6 +570,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     map_control.photos = MapPhotos(
         mapping_manager.map_service.storage_dir, localization, photo_camera, odometry=odometry,
     )
+    map_control.labels = MapLabels(mapping_manager.map_service.storage_dir, localization)
 
     def _other_drive() -> str | None:
         if homing.active:
@@ -584,6 +586,9 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         mapping_manager.map_service.storage_dir, localization, depth, odometry=odometry,
         color_camera=cameras.get(config.MAP3D_COLOR_CAMERA) if config.MAP3D_COLOR_CAMERA else None,
     )
+    if config.NAV_USE_FURNITURE:
+        # tables and chairs the lidar misses: routes keep to the aisles
+        homing.furniture = map_control.room3d.furniture
     map_control.panorama = Panorama(
         map_control.photos, maneuver, localization, cameras, busy=_other_drive,
         tilt=camera_tilt, tilt_camera=config.PERSON_CAMERA,
@@ -1672,7 +1677,15 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         return png, "image/png", f"{kind}{name}{where}"
 
     def _help_room(person: tuple[float, float] | None, source: str | None) -> str | None:
-        # the fall detector's room is the only named place the robot knows
+        # a room drawn on /map is the most exact name, then the fall detector's room
+        if person is not None and map_control.labels is not None:
+            try:
+                name = map_control.labels.name_at(person[0], person[1])
+            except Exception:  # the report goes out without the room
+                log.exception("Map labels: no room for the help report")
+                name = None
+            if name:
+                return name
         room = fall_link.room
         if room is None:
             return None
@@ -1685,8 +1698,11 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         if not config.TELEGRAM_HELP_MAP_WAY or start is None or person is None:
             return None
         try:
+            # the same furniture as the robot's own drive, so the drawn way matches
+            furniture = (map_control.room3d.furniture()
+                         if config.NAV_USE_FURNITURE and map_control.room3d is not None else None)
             path = plan_path(occ_map, (start[0], start[1]), (person[0], person[1]),
-                             snap_m=config.TELEGRAM_HELP_WAY_SNAP_M)
+                             snap_m=config.TELEGRAM_HELP_WAY_SNAP_M, furniture=furniture)
         except Exception:  # the map goes out without the way
             log.exception("Healthbot help map: no way planned")
             return None
@@ -1700,15 +1716,14 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     async def _healthbot_help(info: dict[str, Any]) -> None:
         """Telegram report when the healthbot finds a person in need: text, then map."""
         person = info.get("person")
-        room = _help_room(person, info.get("source"))
+        room = info.get("room") or _help_room(person, info.get("source"))
         source = {
             "sturz": "Sturzerkennung", "selbst erkannt": "vom Roboter selbst erkannt",
             "eingabe": "Auftrag aus der App", "karte": "Auftrag auf der Karte",
         }.get(info.get("source"), info.get("source") or "unbekannt")
         verdict = info.get("verdict") or {}
-        lines = ["🚨 NOTFALL: Person braucht Hilfe", f"Grund: {info['reason']}"]
-        if room:
-            lines.append(f"Raum: {room}")
+        heading = f"🚨 NOTFALL in {room}: Person braucht Hilfe" if room else "🚨 NOTFALL: Person braucht Hilfe"
+        lines = [heading, f"Grund: {info['reason']}"]
         lines.append(f"Position auf der Karte: x = {person[0]:.1f} m, y = {person[1]:.1f} m"
                      if person is not None else "Position auf der Karte: unbekannt")
         if info.get("flagged"):
@@ -1745,6 +1760,18 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
             log.warning("Healthbot help map not sent: %s", exc)
 
     healthbot.on_help = _healthbot_help
+    # names the place in the emergency alert of the app ("Person in 3.18 braucht Hilfe")
+    healthbot.room_at = lambda x, y: _help_room((x, y), None)
+
+    def _in_corridor(x: float, y: float) -> bool:
+        labels = map_control.labels
+        if labels is None:
+            return False
+        label = labels.label_at(x, y)
+        return label is not None and label.get("art") == "flur"
+
+    # the helper search looks in labelled corridors first
+    healthbot.in_corridor = _in_corridor
 
     async def _telegram_command(name: str, args: str) -> str | tuple | None:
         if name == "/stop":

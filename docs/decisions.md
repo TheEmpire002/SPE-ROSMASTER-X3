@@ -953,3 +953,60 @@ the robot needs to talk freely (then streaming matters more than the cache).
   normal A* planner (`TELEGRAM_HELP_MAP_WAY`, goal snapped up to
   `TELEGRAM_HELP_WAY_SNAP_M` because a person lying at a wall sits in an
   obstacle cell). If planning fails, the map goes out without the way.
+
+## E21 — Alarm drive the shortest way, furniture in the planner, leading in reverse, room labels
+
+*10.12.2026*
+
+Robot test of 10.12.: the planned way to the person was shown correctly on
+`/map`, but the robot drove criss-cross into the chair rows, closed in on
+the person in a straight line, lost the helper while leading and stopped
+again and again for about 2 s.
+
+- *Random routes only for searching (restricts E17):* the drive to the
+  reported spot, to the person, leading and the way home now always take
+  the shortest route. Only the search drives (viewpoints around the spot,
+  helper search points) keep the random route, so a new search looks
+  elsewhere. Back to where the check started (the first helper search
+  point, someone reported from there) is also the shortest way.
+- *Furniture in the planner:* the lidar at about 20 cm sees tables and
+  chairs only as a few leg dots, so the 2D map shows open floor across the
+  seating rows and A* drew straight lines through them. The planner now
+  also reads the shown 3D blocks between `NAV_FURNITURE_MIN_Z_M` and
+  `NAV_FURNITURE_MAX_Z_M` (from `NAV_FURNITURE_MIN_BLOCKS` blocks per
+  cell). Furniture is a *soft* obstacle (`NAV_FURNITURE_COST` per cell
+  near it), not a wall: a person lying between the rows stays reachable,
+  and a moved chair cannot close a door. In addition, cluttered spots
+  (clearance below `NAV_OPEN_DISTANCE_M`) cost up to `NAV_OPEN_COST` more,
+  so routes keep to the open aisles.
+- *Close-in by map:* a person found farther than `HEALTH_CLOSE_PLAN_M`
+  (2 m) away is approached along a planned route to about 1 m, then
+  looked for again (`HEALTH_CLOSE_PLAN_SEARCH_S`), then the last bit
+  straight.
+- *Leading in reverse:* driving forward, the helper was behind the robot,
+  where only the lidar looks. With a map the robot now reverses to the
+  person (`HEALTH_LEAD_REVERSE`): the front lidar and the camera keep the
+  helper in view (an upright person within `HEALTH_FOLLOW_CAMERA_M` also
+  counts). It stops `HEALTH_LEAD_STOP_M` (1.2 m) short of the person,
+  because nothing looks down behind the robot. The path follower drives the
+  planned path backwards; the drive guard checks the rear.
+- *Lidar gaps:* the rplidar library read every point on its own and fell
+  behind the stream by about 1 %. About every 30 s its buffer limit
+  restarted the scan and the robot was blind for about 2 s. The reader now
+  takes the stream in blocks (`LIDAR_BULK_READ`, `LIDAR_READ_CHUNK_BYTES`)
+  and parses it itself. In addition, a guard stop for a missing scan
+  (`NO_LIDAR`) no longer counts as "blocked", so it does not trigger a
+  detour into the next row.
+- *Room and corridor labels:* rectangles with a name drawn on `/map`
+  afterwards (`mapping/labels.py`, file `<map>_beschriftungen.json` beside
+  the stored map). The emergency alert and the Telegram report name the
+  room ("NOTFALL in 3.18"), and the helper search looks at points in
+  labelled corridors first. They belong to a stored map; if the main map is
+  replaced (another frame id), the old file is set aside, not deleted.
+  Rejected: recognising rooms automatically from the map (doors are not
+  reliable in the lidar map, and the names have to come from people
+  anyway).
+- *Left drift when reversing:* no motor trim. A trim would make the encoder
+  odometry report turns that never happened. Drives by map are corrected
+  by the lidar pose anyway; only short moves without a map (close-in,
+  backing off) drift a little.

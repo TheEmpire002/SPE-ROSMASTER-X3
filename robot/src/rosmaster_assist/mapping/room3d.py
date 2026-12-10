@@ -172,6 +172,8 @@ class Room3D:
         self._live: list[queue.Queue] = []
         self._live_lock = threading.Lock()
         self._live_meta: tuple[Any, dict] | None = None    # (map, meta) sent with the images
+        # furniture for the path planner: (map, stand, time, points)
+        self._furniture: tuple[Any, int, float, Any] | None = None
         if config.MAP3D_RECORD:
             self.set_recording(True)
 
@@ -772,20 +774,53 @@ class Room3D:
         out["n"] = np.where(nor & _HAS_NORMAL, 127, 0)
         return out.tobytes()
 
-    def columns(self, min_z_m: float):
-        """(map, x, y) of the shown blocks at least ``min_z_m`` above the floor,
-        block centres in the map frame (m); for the coverage of the 3d scan"""
+    def _shown_blocks(self):
+        """(map, stand, ix, iy, iz) of the shown blocks"""
         import numpy as np
 
         with self._lock:
             current = self._map
+            stand = self.stand
             snapshot = dict(self._hits)
         keys = np.fromiter(snapshot.keys(), dtype=np.int64, count=len(snapshot))
         hits = np.fromiter(snapshot.values(), dtype=np.int64, count=len(snapshot))
-        ix, iy, iz = unpack(keys[hits >= config.MAP3D_MIN_HITS])
+        return (current, stand) + tuple(unpack(keys[hits >= config.MAP3D_MIN_HITS]))
+
+    def columns(self, min_z_m: float):
+        """(map, x, y) of the shown blocks at least ``min_z_m`` above the floor,
+        block centres in the map frame (m); for the coverage of the 3d scan"""
+        current, _stand, ix, iy, iz = self._shown_blocks()
         size = config.MAP3D_VOXEL_M
         keep = (iz + 0.5) * size >= min_z_m
         return current, (ix[keep] + 0.5) * size, (iy[keep] + 0.5) * size
+
+    def furniture(self):
+        """(N, 2) block centres (m, map frame) at table and chair height
+        (NAV_FURNITURE_MIN_Z_M..NAV_FURNITURE_MAX_Z_M), for the path planner;
+        None without a 3d map of the map the robot is localized in"""
+        import numpy as np
+
+        current = self._current_map()
+        with self._lock:
+            loaded, stand, cached = self._map, self.stand, self._furniture
+        # only the blocks of this map in this frame: another map's chairs
+        # would sit anywhere
+        if current is None or loaded != current:
+            return None
+        now = time.monotonic()
+        if cached is not None and cached[0] == loaded and (
+                cached[1] == stand or now - cached[2] < config.NAV_FURNITURE_REFRESH_S):
+            return cached[3]
+        shown, stand, ix, iy, iz = self._shown_blocks()
+        if shown != current:
+            return None
+        size = config.MAP3D_VOXEL_M
+        z = (iz + 0.5) * size
+        keep = (z >= config.NAV_FURNITURE_MIN_Z_M) & (z <= config.NAV_FURNITURE_MAX_Z_M)
+        points = np.column_stack(((ix[keep] + 0.5) * size, (iy[keep] + 0.5) * size))
+        with self._lock:
+            self._furniture = (shown, stand, now, points)
+        return points
 
     def brief(self) -> dict[str, Any]:
         with self._lock:

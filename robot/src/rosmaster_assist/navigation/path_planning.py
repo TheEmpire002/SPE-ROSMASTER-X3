@@ -6,7 +6,15 @@ drivable if it is free and at least ``NAV_SAFETY_M`` away from the nearest
 wall -- then the robot fits through there whatever its orientation.
 Unknown is never drivable: what the map does not know could be a wall.
 Proximity to walls costs extra (up to ``NAV_PREFERRED_DISTANCE_M``), so
-paths lead through the middle of doors.
+paths lead through the middle of doors; cluttered spots (up to
+``NAV_OPEN_DISTANCE_M``) cost a bit more again, so paths keep to the open
+aisles instead of crossing chair rows.
+
+Furniture (``furniture``: points at table and chair height from the 3d map)
+counts as clearance like a wall but is no hard obstacle: closer than
+``NAV_SAFETY_M`` it costs ``NAV_FURNITURE_COST`` extra per cell. Routes keep
+to the aisles between the seating rows and only turn into a row where the
+goal is; a chair that has been moved since cannot close a door.
 
 With a breadcrumb trail (``corridor``): the cells along it cost only
 ``BREADCRUMB_COST_FACTOR`` and are drivable from ``BREADCRUMB_MIN_CLEARANCE_M``
@@ -40,6 +48,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .. import config
+from ..mapping.occ_map import distance_field
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +84,7 @@ class Grid:
     """Planning grid built from a map, with drivable cells and costs."""
 
     def __init__(self, occ_map, blocked=(), corridor=None, guess: bool = False,
-                 route_seed: float | None = None) -> None:
+                 route_seed: float | None = None, furniture=None) -> None:
         f = max(1, int(round(config.NAV_PLAN_RESOLUTION_M / occ_map.resolution)))
         self.resolution = occ_map.resolution * f
         self.origin = occ_map.origin
@@ -101,12 +110,34 @@ class Grid:
             for sx, sy in blocked:
                 d = np.hypot(mx - sx, my - sy) - config.NAV_BLOCK_RADIUS_M
                 distance = np.minimum(distance, np.maximum(d, 0.0))
-        self.distance = distance
+
+        # walls decide what is drivable; costs and shortcuts also keep clear of
+        # the furniture
+        self.furniture = self._solid(furniture)
+        clearance = distance
+        nearby = None
+        if self.furniture is not None:
+            # a block may sit anywhere in its cell: half a cell less
+            nearby = np.maximum(distance_field(self.furniture, self.resolution,
+                                               config.NAV_DISTANCE_MAX_M) - 0.5 * self.resolution, 0.0)
+            clearance = np.minimum(distance, nearby)
+        self.distance = clearance
 
         self.drivable = self.free & (distance >= config.NAV_SAFETY_M)
         span = max(config.NAV_PREFERRED_DISTANCE_M - config.NAV_SAFETY_M, 1e-3)
-        proximity = np.clip((config.NAV_PREFERRED_DISTANCE_M - distance) / span, 0.0, 1.0)
+        proximity = np.clip((config.NAV_PREFERRED_DISTANCE_M - clearance) / span, 0.0, 1.0)
         self.cost = 1.0 + config.NAV_WALL_COST * proximity
+        if config.NAV_OPEN_COST > 0 and config.NAV_OPEN_DISTANCE_M > config.NAV_PREFERRED_DISTANCE_M:
+            # chair rows look half free on the map (thin legs): keep to the aisles
+            span = config.NAV_OPEN_DISTANCE_M - config.NAV_PREFERRED_DISTANCE_M
+            tight = np.clip((config.NAV_OPEN_DISTANCE_M - clearance) / span, 0.0, 1.0)
+            self.cost = self.cost + config.NAV_OPEN_COST * tight
+        if nearby is not None and config.NAV_FURNITURE_COST > 0:
+            # inside a row: dear, more so the closer to a leg, so a crossing is
+            # short and runs through the middle of the gap
+            inside = nearby < config.NAV_SAFETY_M
+            share = 1.0 - 0.5 * nearby / config.NAV_SAFETY_M
+            self.cost = self.cost + np.where(inside, config.NAV_FURNITURE_COST * share, 0.0)
         if guess:
             # what the map does not know may well be free: allowed, but dear
             maybe = (self.free | self.unknown) & ~self.occupied & (
@@ -132,6 +163,21 @@ class Grid:
             noise = _value_noise(mx / config.ROUTE_VARIETY_SCALE_M,
                                  my / config.ROUTE_VARIETY_SCALE_M, route_seed)
             self.cost = self.cost * (1.0 + config.ROUTE_VARIETY * noise)
+
+    def _solid(self, furniture) -> np.ndarray | None:
+        """Plan cells holding at least NAV_FURNITURE_MIN_BLOCKS furniture
+        points; None without any"""
+        if furniture is None or not len(furniture):
+            return None
+        points = np.asarray(furniture, dtype=float).reshape(-1, 2)
+        cx = np.floor((points[:, 0] - self.origin[0]) / self.resolution).astype(np.int64)
+        cy = np.floor((points[:, 1] - self.origin[1]) / self.resolution).astype(np.int64)
+        ok = (cx >= 0) & (cx < self.width) & (cy >= 0) & (cy < self.height)
+        if not ok.any():
+            return None
+        counts = np.bincount(cy[ok] * self.width + cx[ok], minlength=self.height * self.width)
+        solid = counts.reshape(self.height, self.width) >= max(1, config.NAV_FURNITURE_MIN_BLOCKS)
+        return solid if solid.any() else None
 
     def _along(self, points: np.ndarray, radius_m: float) -> np.ndarray:
         """Cells within ``radius_m`` of the trail points."""
@@ -348,17 +394,22 @@ def _path_from(grid: Grid, start_xy, cells, end=None) -> PlannedPath:
 
 
 def plan_path(occ_map, start_xy, goal_xy, blocked=(), corridor=None,
-              snap_m: float | None = None, route_seed: float | None = None) -> PlannedPath | None:
+              snap_m: float | None = None, route_seed: float | None = None,
+              furniture=None) -> PlannedPath | None:
     """Path from the robot to the goal: a sure one, else a guessed one; None if neither.
 
     ``snap_m``: a goal in or behind a wall that NAV_GOAL_SNAP_M does not
     reach through free space moves up to this far to the nearest drivable cell.
     ``route_seed``: not the shortest path but a random reasonable one
     (``ROUTE_VARIETY``); the same seed gives the same route.
+    ``furniture``: (x, y) points of tables and chairs in the map frame
+    (``Room3D.furniture``), kept clear of like walls where there is a choice.
     """
-    path = _plan(Grid(occ_map, blocked, corridor, route_seed=route_seed), start_xy, goal_xy, snap_m)
+    path = _plan(Grid(occ_map, blocked, corridor, route_seed=route_seed, furniture=furniture),
+                 start_xy, goal_xy, snap_m)
     if path is None and config.NAV_GUESS_PATHS:
-        path = _plan(Grid(occ_map, blocked, corridor, guess=True, route_seed=route_seed),
+        path = _plan(Grid(occ_map, blocked, corridor, guess=True, route_seed=route_seed,
+                          furniture=furniture),
                      start_xy, goal_xy, snap_m)
         if path is not None:
             path = path._replace(guessed=True)
@@ -431,14 +482,28 @@ class BackgroundPlanner:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pfadplanung")
 
     def path(self, occ_map, start_xy, goal_xy, blocked=(), corridor=None,
-             snap_m: float | None = None, route_seed: float | None = None) -> Future:
-        return self._pool.submit(_safe_call, plan_path, occ_map, start_xy, goal_xy, tuple(blocked),
-                                 corridor, snap_m, route_seed)
+             snap_m: float | None = None, route_seed: float | None = None,
+             furniture=None) -> Future:
+        """``furniture``: a callable returning the points (or None); it runs in
+        the planner thread, so a recount of the 3d map never stalls the drive loop"""
+        return self._pool.submit(_safe_call, _plan_with_furniture, occ_map, start_xy, goal_xy,
+                                 tuple(blocked), corridor, snap_m, route_seed, furniture)
 
     def gap(self, occ_map, start_xy, handled=(), blocked=()) -> Future:
         return self._pool.submit(
             _safe_call, find_frontier, occ_map, start_xy, tuple(handled), tuple(blocked)
         )
+
+
+def _plan_with_furniture(occ_map, start_xy, goal_xy, blocked, corridor, snap_m, route_seed,
+                         furniture) -> PlannedPath | None:
+    points = None
+    if furniture is not None:
+        try:
+            points = furniture()
+        except Exception:  # plans from the 2d map alone, as before
+            log.warning("Path planning: furniture from the 3d map not available", exc_info=True)
+    return plan_path(occ_map, start_xy, goal_xy, blocked, corridor, snap_m, route_seed, points)
 
 
 def _safe_call(fn, *args):

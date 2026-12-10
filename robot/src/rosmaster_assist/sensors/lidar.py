@@ -130,6 +130,84 @@ class LidarBase(ABC):
 
 # --- Real hardware ----------------------------------------------------------------
 
+#: a revolution of the A1 has a few hundred points; far more means the start
+#: flag got lost, so the collection starts afresh instead of growing forever
+_MAX_SCAN_PACKETS = 4000
+
+
+class StreamParser:
+    """Turns the raw byte stream of a standard scan into revolutions.
+
+    Packet layout (RPLIDAR protocol, 5 bytes): byte 0 bit 0 = start of a
+    revolution, bit 1 = its inverse, quality in the upper six bits; byte 1
+    bit 0 = check bit (always 1); angle in 1/64 degree from bytes 1 and 2,
+    distance in 1/4 mm from bytes 3 and 4. A packet failing the checks means
+    the stream is out of step: it moves on by one byte until packets fit
+    again (after a dropout or a partial read).
+    """
+
+    PACKET = 5
+
+    def __init__(self, min_points: int | None = None) -> None:
+        self.min_points = config.LIDAR_MIN_SCAN_POINTS if min_points is None else min_points
+        self._buf = bytearray()
+        # points of the revolution being collected, None until the first start flag
+        self._current: list[tuple[float, float]] | None = None
+        self._packets = 0            # packets of the current revolution
+        self.last_packets = 0        # packets of the last complete one
+        self.skipped_bytes = 0
+
+    @property
+    def since_start(self) -> int:
+        """Packets received after the last start flag."""
+        return self._packets
+
+    def feed(self, data: bytes) -> list[list[tuple[float, float]]]:
+        """Complete revolutions in ``data``: lists of (angle deg, distance mm)
+        in the lidar's own convention (clockwise), oldest first."""
+        buf = self._buf
+        buf += data
+        done: list[list[tuple[float, float]]] = []
+        cur, packets = self._current, self._packets
+        i, n = 0, len(buf)
+        while i + 5 <= n:
+            b0, b1 = buf[i], buf[i + 1]
+            if not ((b0 ^ (b0 >> 1)) & 1) or not (b1 & 1):
+                i += 1
+                self.skipped_bytes += 1
+                continue
+            if b0 & 1:
+                if cur is not None and len(cur) >= self.min_points:
+                    done.append(cur)
+                    self.last_packets = packets
+                cur, packets = [], 0
+            if cur is not None:
+                packets += 1
+                mm = (buf[i + 3] | (buf[i + 4] << 8)) / 4.0
+                if mm > 0.0:
+                    cur.append((((b1 >> 1) | (buf[i + 2] << 7)) / 64.0, mm))
+                if packets > _MAX_SCAN_PACKETS:
+                    cur, packets = None, 0
+            i += 5
+        del buf[:i]
+        self._current, self._packets = cur, packets
+        return done
+
+
+def _to_scan(raw) -> Scan | None:
+    """(angle deg clockwise, distance mm) of the driver to a Scan in our frame."""
+    angle, ranges = [], []
+    for deg, mm in raw:
+        meter = mm / 1000.0
+        if not (config.LIDAR_MIN_M <= meter <= config.LIDAR_MAX_M):
+            continue
+        # the driver counts clockwise, our drive counter-clockwise: without
+        # this flip the map is mirrored. plus the mounting offset, so that 0°
+        # really is the front
+        angle.append((-deg + config.LIDAR_ANGLE_OFFSET_DEG) % 360.0)
+        ranges.append(meter)
+    return Scan(angle, ranges) if angle else None
+
 
 class RPLidar(LidarBase):
     name = "rplidar"
@@ -140,6 +218,12 @@ class RPLidar(LidarBase):
         self._port = port or config.LIDAR_PORT
         self._lidar = None
         self._scans = None
+        # bulk reading (LIDAR_BULK_READ): the serial port and the parser
+        self._serial = None
+        self._parser: StreamParser | None = None
+        self.skipped = 0             # old revolutions dropped to stay current
+        self._skip_logged = 0.0
+        self._skip_unlogged = 0
 
     def _open(self) -> None:
         try:
@@ -196,10 +280,31 @@ class RPLidar(LidarBase):
         if state[0] == "Error":
             raise RuntimeError(f"Lidar meldet Fehler: {state}")
 
+        if config.LIDAR_BULK_READ:
+            try:
+                self._start_bulk()
+                return
+            except Exception as exc:
+                # another library version: its own reader is slower but works
+                log.warning("Lidar: bulk reading not possible (%s) -- using the library's reader", exc)
+                self._serial = self._parser = None
         # iter_scans delivers complete revolutions instead of single points.
         # Keep min_len low: at 5.5 revolutions/s ~180 points per revolution
         # are normal, and too high a value means it never gets going.
-        self._scans = self._lidar.iter_scans(min_len=60)
+        self._scans = self._lidar.iter_scans(min_len=config.LIDAR_MIN_SCAN_POINTS)
+
+    def _start_bulk(self) -> None:
+        serial = getattr(self._lidar, "_serial", None)
+        if serial is None or not hasattr(serial, "read") or not hasattr(serial, "in_waiting"):
+            raise RuntimeError("kein serieller Port in der rplidar-Bibliothek")
+        if not callable(getattr(self._lidar, "start", None)):
+            raise RuntimeError("rplidar-Bibliothek ohne start()")
+        self._lidar.start_motor()
+        # sends the scan request and reads its descriptor, then only measurements follow
+        self._lidar.start()
+        self._serial = serial
+        self._parser = StreamParser()
+        log.info("Lidar: reading the measurements in blocks")
 
     def _close(self) -> None:
         if self._lidar is None:
@@ -213,24 +318,55 @@ class RPLidar(LidarBase):
         finally:
             self._lidar = None
             self._scans = None
+            self._serial = None
+            self._parser = None
 
     def read(self) -> Scan | None:
+        if self._parser is not None:
+            return self._read_bulk()
         if self._scans is None:
             return None
-
         raw = next(self._scans)  # list of (quality, angle in degrees, distance in mm)
-        angle, ranges = [], []
-        for _quality, deg, mm in raw:
-            meter = mm / 1000.0
-            if not (config.LIDAR_MIN_M <= meter <= config.LIDAR_MAX_M):
-                continue
-            # The driver counts clockwise, our drive counter-clockwise.
-            # Without this flip the whole map would be mirrored. Plus the
-            # mounting offset, so that 0° really is the front.
-            angle.append((-deg + config.LIDAR_ANGLE_OFFSET_DEG) % 360.0)
-            ranges.append(meter)
+        return _to_scan((deg, mm) for _quality, deg, mm in raw)
 
-        return Scan(angle, ranges) if angle else None
+    def _read_bulk(self) -> Scan | None:
+        """The newest complete revolution: everything waiting is read and
+        older revolutions are dropped, so the robot never sees the past and
+        the stream never piles up."""
+        serial, parser = self._serial, self._parser
+        chunk = config.LIDAR_READ_CHUNK_BYTES
+        deadline = time.monotonic() + config.LIDAR_READ_TIMEOUT_S
+        newest = None
+        dropped = 0
+        while True:
+            want = max(int(serial.in_waiting), chunk)
+            data = serial.read(want)
+            if len(data) < want:
+                # the serial timeout ran out: the lidar stopped sending
+                raise RuntimeError(f"Lidar sendet nicht mehr ({len(data)} von {want} Bytes)")
+            for raw in parser.feed(data):
+                dropped += newest is not None
+                newest = raw
+            if newest is not None and serial.in_waiting < chunk:
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError("Lidar liefert keine vollständige Umdrehung")
+        if dropped:
+            self._note_skipped(dropped)
+        scan = _to_scan(newest)
+        if scan is not None and parser.last_packets:
+            # packets after the revolution's end are time that has passed since
+            scan.timestamp -= parser.since_start * scan.duration / parser.last_packets
+        return scan
+
+    def _note_skipped(self, count: int) -> None:
+        self.skipped += count
+        self._skip_unlogged += count
+        now = time.monotonic()
+        if now - self._skip_logged >= config.LIDAR_SKIP_LOG_S:
+            log.info("Lidar: skipped %d old revolutions to stay current", self._skip_unlogged)
+            self._skip_logged = now
+            self._skip_unlogged = 0
 
 
 # --- Simulation ---------------------------------------------------------------------
@@ -434,6 +570,8 @@ class LidarService:
             "letzte_runde_vor_s": round(time.monotonic() - scan.timestamp, 1) if scan else None,
             "letzter_fehler": error,
             "neu_verbunden": self._reconnects,
+            # bulk reading: old revolutions dropped instead of falling behind
+            "runden_uebersprungen": getattr(self._lidar, "skipped", None),
         }
 
     def start(self) -> None:

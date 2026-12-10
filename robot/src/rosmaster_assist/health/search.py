@@ -313,13 +313,26 @@ def sight_near(pose: tuple[float, float, float], bearing_deg: float, point, radi
     return off <= max(math.atan2(radius, d), math.radians(60.0) if d <= radius else 0.0)
 
 
-def someone_behind(points, max_m: float, half_deg: float, min_points: int = 3) -> bool:
-    """Something within ``max_m`` behind the robot (lidar, robot frame x forward)."""
+def _someone_towards(points, toward_deg: float, body_m: float, max_m: float, half_deg: float,
+                     min_points: int) -> bool:
+    """Something within ``max_m`` in the direction ``toward_deg`` (lidar,
+    robot frame x forward), beyond the robot's own body ``body_m``."""
     if points is None or len(points) == 0:
         return False
     p = np.asarray(points, dtype=float)
     angle = np.degrees(np.arctan2(p[:, 1], p[:, 0]))
-    diff = np.abs((angle - 180.0 + 180.0) % 360.0 - 180.0)
+    diff = np.abs((angle - toward_deg + 180.0) % 360.0 - 180.0)
     r = np.hypot(p[:, 0], p[:, 1])
-    near = (diff <= half_deg) & (r > config.ROBOT_REAR_M + 0.05) & (r <= max_m)
+    near = (diff <= half_deg) & (r > body_m + 0.05) & (r <= max_m)
     return int(np.count_nonzero(near)) >= min_points
+
+
+def someone_behind(points, max_m: float, half_deg: float, min_points: int = 3) -> bool:
+    """Something within ``max_m`` behind the robot (lidar, robot frame x forward)."""
+    return _someone_towards(points, 180.0, config.ROBOT_REAR_M, max_m, half_deg, min_points)
+
+
+def someone_ahead(points, max_m: float, half_deg: float, min_points: int = 3) -> bool:
+    """Something within ``max_m`` in front of the robot: the helper while it
+    leads them in reverse."""
+    return _someone_towards(points, 0.0, config.ROBOT_FRONT_M, max_m, half_deg, min_points)

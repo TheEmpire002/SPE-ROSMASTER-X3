@@ -303,8 +303,10 @@ it only turns.
 }
 ```
 
-`level` is `"info"`, `"warning"` or `"emergency"`. `emergency` is intended
-for emergencies but is currently not triggered anywhere. The text is meant
+`level` is `"info"`, `"warning"` or `"emergency"`. `emergency` comes from
+the healthbot when a person needs help: „Healthbot: Person in 3.18 braucht
+Hilfe – …“ with the room or corridor labelled on `/map` at the person, else
+„Person bei (x, y)“ with map coordinates (changed 10.12.). The text is meant
 for display, not for parsing. To react to an event, read the fields in
 `state` instead (for example, `homing` switches to `false` when homing
 ends).
@@ -838,6 +840,7 @@ xy = [(m * math.cos(math.radians(g)), m * math.sin(math.radians(g))) for g, m in
   "letzte_runde_vor_s": 0.1,
   "letzter_fehler": null,
   "neu_verbunden": 0,
+  "runden_uebersprungen": 0,
   "ortung": {
     "lidar_vorhanden": true,
     "referenz_aufgenommen": true,
@@ -849,6 +852,10 @@ xy = [(m * math.cos(math.radians(g)), m * math.sin(math.radians(g))) for g, m in
   }
 }
 ```
+
+`runden_uebersprungen` (new 10.12.) counts old revolutions the block
+reader dropped to stay current (`LIDAR_BULK_READ`, decision E21); null with
+the rplidar library's reader or in the simulation.
 
 `ortung` is the localization against the start-point scan.
 `letztes_residuum_m` (last residual) says how well the current scan fits
@@ -1205,8 +1212,10 @@ detection, like the `follow` WebSocket command it uses.
 
 When the healthbot decides a person needs help, it sends a Telegram report
 instead of the bare emergency alert (the alert still reaches the web app):
-reason, room (the fall detector's room when the person lies within
-`TELEGRAM_HELP_ROOM_RADIUS_M` of it), position on the map, flagged signs,
+reason, room (since 10.12. first the room or corridor labelled on `/map`
+at the person, then the fall detector's room when the person lies within
+`TELEGRAM_HELP_ROOM_RADIUS_M` of it; with a room the heading reads
+„🚨 NOTFALL in 3.18: Person braucht Hilfe“), position on the map, flagged signs,
 verdict, trigger, time and what the robot does next. If a map is loaded, a
 png of it follows with the person as a large red dot and the robot as a
 blue dot. Both respect `/pause`. The report comes from `Healthbot.on_help(info)`,
@@ -1396,6 +1405,9 @@ User interface: `GET /map`.
 | `GET /api/mapping/fotos/{karte}/{datei}`   | the photo as JPEG; 404 if unknown                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `POST /api/mapping/fotos`                  | take a photo now ("Foto hier"); returns the entry; 409 with reason without a map, with an uncertain pose or without a fresh camera image                                                                                                                                                                                                                                                                                                                    |
 | `DELETE /api/mapping/fotos/{id}`           | delete a photo; 404 if unknown                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `GET /api/mapping/beschriftungen` | room and corridor labels of the current map (new 10.12., see "Room and corridor labels"): `karte` (null without a stored map), `beschriftungen` (list of `id`, `name`, `art` `"raum"`/`"flur"`, `x0`, `y0`, `x1`, `y1` (m, map frame, `x0 <= x1`, `y0 <= y1`)), `stand` |
+| `POST /api/mapping/beschriftungen` | add a label, body `{"name": "3.18", "art": "raum", "x0": …, "y0": …, "x1": …, "y1": …}` (two opposite corners in any order); returns the entry; 409 without a stored map in which the pose is known, 400 with reason (empty or too long name, unknown `art`, side shorter than `MAP_LABEL_MIN_SIZE_M`, more than `MAP_LABEL_MAX`) |
+| `DELETE /api/mapping/beschriftungen/{id}` | delete a label, returns `{"geloescht": id}`; 404 if unknown |
 | `GET /api/mapping/raum3d` | 3D map of the current map (new 24.11., see "3D map"): `verfuegbar`, `aufnahme`, `karte`, `anzahl` (shown blocks), `bloecke_gesamt`, `mit_farbe` (blocks with a colour), `farbkamera`, `live` (pcs on the live stream), `roh` (`{aktiv, bilder}`), `voll`, `voxel_m`, `stand`, `text`, `fehler`, `bilder_pro_s` (images per second taken, raised during a 3D scan), `rechenzeit_ms` (computing time of the last image) |
 | `GET /api/mapping/raum3d/bloecke` | the shown blocks, binary, 16 bytes each, little-endian: int16 `ix, iy, iz, 0`, then uint8 `r, g, b, a` (`a` = 255 with colour, 0 without), then int8 `nx, ny, nz, n` (surface normal times 127, `n` = 127 with normal, 0 without; test branch `feat/3d-surfaces`, before 12 bytes without normal); index times `voxel_m` = lower corner of the block in the map frame, z = height above the floor |
 | `POST /api/mapping/raum3d/aufnahme` | body `{"aktiv": true}`: keep the depth camera on for the 3D map (until switched off or the server restarts); 409 without depth camera |
@@ -1532,6 +1544,22 @@ is a small yellow arrow pointing where the camera looked; a click shows it.
 `GET /api/mapping/ortung` contains `fotos`: `verfuegbar`, `auto`, `karte`,
 `anzahl`, `stand` (counter, changes with every new or deleted photo),
 `fehler`.
+
+**Room and corridor labels (new 10.12.).** In the section „Räume und
+Flure“ on `/map` you type a name („3.18“, „Flur 3. OG“), pick Raum or Flur
+and drag a rectangle over the map. The labels belong to the stored map
+(main map or a loaded one) and lie beside it in
+`<name>_beschriftungen.json`; the live map of a mapping drive cannot be
+labelled. As with the photos, the file remembers the map's frame id: when
+the main map is replaced, the old file is set aside as
+`<name>_beschriftungen.json.<stamp>.alt`. Where rectangles overlap (a room
+inside a corridor), the smallest one counts. Used for: the healthbot's
+emergency alert and Telegram report name the room at the person („NOTFALL
+in 3.18“), and the helper search drives to points in labelled corridors
+first. `GET /api/mapping/ortung` contains `beschriftungen`: `karte`,
+`anzahl`, `stand` (counter, changes with every new or deleted label), or
+null if labels are not set up. Limits: `MAP_LABEL_NAME_MAX` (40
+characters), `MAP_LABEL_MIN_SIZE_M` (0.5 m), `MAP_LABEL_MAX` (200 per map).
 
 **Panoramas (new 18.11.).** „🔄 Rundum-Panorama hier“ on `/map` (or `POST
 /api/mapping/panorama`): the robot turns on the spot in `PANORAMA_SHOTS`
@@ -1940,6 +1968,38 @@ a map without such points (a single room) falls back to
 `HEALTH_HELPER_POINT_FALLBACK_M` (2.5 m). Without a map it drives straight
 back to where the check started and looks around there; it only looks around
 on the spot when the check started there.
+
+**Robot test of 10.12.** The way to the person was shown correctly on
+`/map`, but the robot drove criss-cross into chair rows, lost the helper
+while leading and stopped every ~30 s for ~2 s (decision E21):
+
+- **Shortest way for the alarm.** `HEALTH_RANDOM_ROUTE` now only applies to
+  search drives (viewpoints around the spot, helper search points). The
+  drive to the spot, to the person, leading and home always take the
+  shortest route, and so does the drive back to where the check started
+  (the first helper search point).
+- **Furniture in the planner.** Map routes also avoid tables and chairs
+  from the 3D map (`NAV_USE_FURNITURE`, `NAV_FURNITURE_*`) as a soft
+  obstacle and prefer open aisles (`NAV_OPEN_DISTANCE_M`, `NAV_OPEN_COST`).
+- **Close-in by map.** A person found farther than `HEALTH_CLOSE_PLAN_M`
+  (2 m) is approached along a planned route to `HEALTH_CLOSE_TARGET_M`
+  (1.0 m) from them (step „fährt über die Karte hin“), then looked for again
+  for up to `HEALTH_CLOSE_PLAN_SEARCH_S`; the last bit is straight as
+  before. Nearer, or without a map, it closes in straight. Since E20 the
+  depth camera measures the distance; the robot keeps between
+  `HEALTH_CLOSE_MIN_M` (0.7 m) and `HEALTH_CLOSE_MAX_M` (1.3 m).
+- **Leading in reverse.** With a map, `hinfuehren` reverses to the victim
+  along the planned route (`HEALTH_LEAD_REVERSE`): the front lidar
+  (±`HEALTH_FOLLOW_HALF_DEG`, up to `HEALTH_FOLLOW_MAX_M`) and the camera (an
+  upright person within `HEALTH_FOLLOW_CAMERA_M`) watch the helper. It stops
+  `HEALTH_LEAD_STOP_M` (1.2 m) short of the victim, so it ends with its back
+  to them. The record's `helper` gets `rueckwaerts`. Without a map it drives
+  forward as before.
+- **Helper search.** Points in a corridor labelled on `/map` come first
+  (after the start place in round 1).
+- **No more blind spells.** The lidar is read in blocks (`LIDAR_BULK_READ`);
+  a guard stop for a missing scan no longer counts as blocked, so it does
+  not plan a detour into the next row.
 
 **Robot test of 09.12.** A person found farther than `HEALTH_CLOSE_MAX_M`
 (1.6 m) is first approached to `HEALTH_CLOSE_TARGET_M` (1.1 m) before the
