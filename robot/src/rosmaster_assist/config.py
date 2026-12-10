@@ -20,6 +20,11 @@ TELEGRAM_COMMAND_POLL_S = 2.0
 TELEGRAM_PAUSE_COMMAND = "/pause"
 TELEGRAM_RESUME_COMMAND = "/resume"
 TELEGRAM_STATUS_COMMAND = "/status"
+# chat mirror for the presenter page: the bot api cannot read old messages,
+# so the server keeps the last ones it sent or read (images included, in ram)
+TELEGRAM_CHAT_LOG_SIZE = 40
+# bot and chat names for the mirror: retry after this long when asking failed
+TELEGRAM_INFO_RETRY_S = 60.0
 # map png (mapping/map_image.py): small maps are scaled up by whole cells
 # until the longer side reaches about this size, telegram shrinks larger ones
 MAP_IMAGE_TARGET_PX = 1200

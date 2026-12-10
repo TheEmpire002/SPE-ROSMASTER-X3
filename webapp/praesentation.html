@@ -381,23 +381,47 @@
       <div class="alarm" id="hb-alarm" hidden><div>NOTFALL</div><small id="hb-alarm-text">Eine Person reagiert nicht.</small></div>
     </section>
 
-    <!-- 12: telegram -->
+    <!-- 12: telegram, a live mirror of the real chat (telegram web refuses to be framed) -->
     <section class="slide" data-id="telegram" data-transition="circuit" data-chapter="Helfen" data-sweep="72% 50%">
-      <div class="split">
+      <div class="split wide-visual">
         <div class="copy">
           <div class="kicker">12 · Benachrichtigung</div>
           <h2 class="split-words">Meldet sich aufs Handy</h2>
           <p class="lead">Im Notfall, oder auf Wunsch, schickt Robi eine Nachricht per Telegram. So erfährt jemand davon, auch wenn niemand im Raum ist.</p>
-          <div class="demo"><button class="act" id="tg-send">Grüße aus der Präsentation senden</button></div>
+          <ul class="parts">
+            <li data-step><b>Notfall-Bericht</b><span>Grund, Raum, Position und die Karte mit der Person</span></li>
+            <li data-step><b>Befehle vom Handy</b><span>/status, /photo, /map, /stop, /follow …</span></li>
+          </ul>
+          <div class="demo">
+            <button class="act" id="tg-send">Grüße senden</button>
+            <button class="act ghost" id="tg-map">Karte schicken</button>
+            <button class="act ghost" id="tg-photo">Foto schicken</button>
+          </div>
           <div class="status-line" id="tg-status"></div>
         </div>
         <div class="visual">
-          <div class="phone">
-            <div class="phone-notch"></div>
-            <div class="phone-head"><span class="avatar">R</span><div><b>Robi</b><small>Bot</small></div></div>
-            <div class="phone-chat" id="tg-chat">
-              <div class="msg">Robi ist bereit.</div>
-              <div class="msg alarm-msg"><b>Notfall:</b> Eine Person reagiert nicht. Position: Büro, am Fenster.</div>
+          <div class="tgw" id="tgw">
+            <div class="tgw-bar"><i></i><i></i><i></i><span class="tgw-url"><b>Telegram</b> · Live-Spiegel des Chats</span><span class="tgw-live" id="tg-live">LIVE</span></div>
+            <div class="tgw-body">
+              <aside class="tgw-side">
+                <div class="tgw-search">Suche</div>
+                <div class="tgw-item">
+                  <span class="tgw-avatar" id="tg-side-avatar">R</span>
+                  <div class="tgw-item-text"><b id="tg-side-name">Robi</b><span id="tg-side-last">Noch keine Nachrichten</span></div>
+                  <div class="tgw-item-meta"><time id="tg-side-time"></time><em id="tg-side-badge" hidden>0</em></div>
+                </div>
+              </aside>
+              <div class="tgw-chat">
+                <header class="tgw-head">
+                  <span class="tgw-avatar" id="tg-head-avatar">R</span>
+                  <div><b id="tg-head-name">Robi</b><small id="tg-head-sub">Bot</small></div>
+                </header>
+                <div class="tgw-msgs" id="tg-chat">
+                  <div class="tgw-day">Heute</div>
+                  <div class="tgw-empty" id="tg-empty">Seit dem Start des Servers noch keine Nachrichten.<br>Schickt Robi etwas oder schreibt ihm /status.</div>
+                </div>
+                <footer class="tgw-input"><span>Nachricht</span><i>➤</i></footer>
+              </div>
             </div>
           </div>
         </div>
@@ -434,6 +458,8 @@
   <div class="progress"><i id="progress"></i></div>
   <canvas id="sweep-line" width="1920" height="1080"></canvas>
   <div id="toasts" class="toasts"></div>
+  <!-- telegram push on the helping slides, so the audience sees the message arrive -->
+  <div class="tg-push" id="tg-push" hidden></div>
   <div id="op" class="op" hidden>
     <div class="op-head"><i></i><b>Regie</b><span id="op-slide"></span></div>
     <div class="op-keys" id="op-keys"></div>

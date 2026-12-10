@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
@@ -203,6 +204,8 @@ class TelegramEndpointTests(unittest.TestCase):
         from rosmaster_assist.drive import MockDriver
 
         app = create_app(MockDriver(), use_mock_camera=True)
+        # the mock app simulates telegram without credentials, the other tests must not
+        self.addCleanup(telegram.set_simulated, False)
 
         async def post(body, content_type=b"application/json"):
             messages = []
@@ -312,6 +315,84 @@ class TelegramPhotoTests(unittest.TestCase):
         body = open_url.call_args.args[0].data
         self.assertIn(b'name="caption"\r\n\r\nKarte\r\n', body)
         self.assertIn(b'filename="bild.png"', body)
+
+
+class ChatMirrorTests(unittest.TestCase):
+    """The presenter page shows what the bot sent and read since the start."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        for name, value in (
+            ("TELEGRAM_STATE_PATH", pathlib.Path(self.directory.name) / "state.json"),
+            ("TELEGRAM_SECRETS_PATH", pathlib.Path("does-not-exist.json")),
+        ):
+            patcher = patch.object(telegram.config, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        log = patch.object(telegram, "_log", telegram.deque(maxlen=3))
+        log.start()
+        self.addCleanup(log.stop)
+        self.addCleanup(telegram.set_simulated, False)
+        environment = patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "123:secret", "TELEGRAM_CHAT_ID": "-42"})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    @patch("rosmaster_assist.telegram.urlopen")
+    def test_sent_text_and_photo_are_mirrored(self, open_url):
+        open_url.side_effect = lambda *args, **kwargs: unittest.mock.MagicMock(
+            __enter__=lambda self: io.BytesIO(b'{"ok": true}'))
+        before = telegram.latest_id()
+        telegram.send_message("Hallo")
+        telegram.send_photo(b"\x89PNG", "image/png", caption="Karte")
+        entries = telegram.chat_log(before)
+        self.assertEqual([(e["von"], e["text"]) for e in entries], [("robi", "Hallo"), ("robi", "Karte")])
+        self.assertIsNone(entries[0]["bild"])
+        self.assertEqual(entries[1]["bild"], f"/telegram/bild/{entries[1]['id']}")
+        self.assertEqual(telegram.chat_image(entries[1]["id"]), (b"\x89PNG", "image/png"))
+        self.assertFalse(any(key.startswith("_") for key in entries[1]))
+
+    @patch("rosmaster_assist.telegram.urlopen")
+    def test_failed_sends_are_not_mirrored(self, open_url):
+        open_url.side_effect = URLError("offline")
+        before = telegram.latest_id()
+        with self.assertRaises(telegram.TelegramError):
+            telegram.send_message("Hallo")
+        self.assertEqual(telegram.chat_log(before), [])
+
+    @patch("rosmaster_assist.telegram._send_message")
+    def test_messages_of_the_chat_are_mirrored_with_sender_name(self, send):
+        service = telegram.CommandService()
+        service._username = "testbot"
+        before = telegram.latest_id()
+        for number, chat in ((1, -42), (2, -7)):
+            service._handle_update({"update_id": number, "message": {
+                "chat": {"id": chat}, "from": {"id": 5, "is_bot": False, "first_name": "Lea"},
+                "text": "/help"}}, "555", "-42", {123})
+        self.assertEqual([(e["von"], e["name"], e["text"]) for e in telegram.chat_log(before)],
+                         [("mensch", "Lea", "/help")])
+
+    def test_old_entries_drop_out_with_their_images(self):
+        telegram.set_simulated(True)
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertTrue(telegram.is_simulated())
+            first = telegram.latest_id() + 1
+            telegram.send_photo(b"jpg", caption=None)
+            for text in ("a", "b", "c"):
+                telegram.send_message(text)
+        self.assertIsNone(telegram.chat_image(first))
+        entries = telegram.chat_log(first - 1)
+        self.assertEqual([e["text"] for e in entries], ["a", "b", "c"])
+        self.assertTrue(all(e["simuliert"] for e in entries))
+
+    @patch("rosmaster_assist.telegram.urlopen")
+    def test_simulation_only_steps_in_without_credentials(self, open_url):
+        open_url.return_value.__enter__.return_value = io.BytesIO(b'{"ok": true}')
+        telegram.set_simulated(True)
+        self.assertFalse(telegram.is_simulated())
+        telegram.send_message("echt")
+        open_url.assert_called_once()
+        self.assertFalse(telegram.chat_log(telegram.latest_id() - 1)[0]["simuliert"])
 
 
 class MapImageTests(unittest.TestCase):

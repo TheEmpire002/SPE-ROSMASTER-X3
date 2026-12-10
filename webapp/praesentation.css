@@ -457,22 +457,83 @@ canvas.full { z-index: 0; left: 560px; width: auto; right: 0; -webkit-mask-image
 .fd-setup .act { padding: 8px 16px; font-size: 16px; }
 .fd-class.fall.now i span { background: var(--red); box-shadow: 0 0 12px var(--red); }
 
-/* --- telegram phone --- */
-.phone {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  width: 380px; height: 700px; border-radius: 48px; padding: 18px; overflow: hidden;
-  background: #05051c; border: 2px solid rgba(179, 179, 190, 0.3); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5), 0 0 80px rgba(0, 153, 153, 0.15);
+/* --- telegram: a telegram web look-alike filled with the real chat --- */
+.tgw {
+  position: absolute; inset: 10px 0 40px; display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 16px; background: #181818; border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), 0 0 80px rgba(0, 153, 153, 0.12);
+  font-family: "Segoe UI", Roboto, system-ui, sans-serif;
 }
-.phone-notch { width: 120px; height: 26px; border-radius: 14px; background: #000; margin: 0 auto 14px; }
-.phone-head { display: flex; gap: 12px; align-items: center; padding: 8px 6px 16px; border-bottom: 1px solid var(--line-soft); }
-.avatar { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--petrol); font-weight: 700; font-size: 20px; }
-.phone-head b { display: block; font-size: 18px; }
-.phone-head small { font-size: 14px; color: var(--grey-2); }
-.phone-chat { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; }
-.msg { align-self: flex-start; max-width: 88%; padding: 10px 14px; border-radius: 14px 14px 14px 4px; background: var(--deep-3); font-size: 17px; line-height: 1.35; }
-.msg time { display: block; text-align: right; font-size: 12px; color: var(--grey-2); margin-top: 4px; }
-.alarm-msg { border: 1px solid rgba(255, 38, 64, 0.6); }
-.msg.new { background: rgba(0, 153, 153, 0.35); }
+.tgw-bar { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: #0f0f0f; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.tgw-bar > i { width: 12px; height: 12px; border-radius: 50%; background: #3a3a3a; }
+.tgw-bar > i:nth-child(1) { background: #ff5f57; } .tgw-bar > i:nth-child(2) { background: #febc2e; } .tgw-bar > i:nth-child(3) { background: #28c840; }
+.tgw-url { flex: 1; margin: 0 12px; padding: 6px 14px; border-radius: 8px; background: #212121; font-size: 15px; color: #aaa; }
+.tgw-url b { color: #fff; font-weight: 600; }
+.tgw-live { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; padding: 4px 10px; border-radius: 6px; color: #888; border: 1px solid #333; }
+.tgw-live.on { color: var(--deep); background: var(--bright); border-color: var(--bright); box-shadow: 0 0 14px rgba(0, 255, 185, 0.5); }
+.tgw-live.sim { color: var(--deep); background: var(--yellow); border-color: var(--yellow); }
+.tgw-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px 1fr; }
+.tgw-side { background: #212121; border-right: 1px solid rgba(255, 255, 255, 0.06); padding: 12px 8px; }
+.tgw-search { margin: 0 6px 12px; padding: 9px 16px; border-radius: 22px; background: #181818; color: #707579; font-size: 15px; }
+.tgw-item { display: grid; grid-template-columns: 54px 1fr auto; gap: 12px; align-items: center; padding: 9px 10px; border-radius: 12px; background: #766ac8; }
+.tgw-item-text { min-width: 0; display: flex; flex-direction: column; }
+.tgw-item-text b { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tgw-item-text span { font-size: 14px; color: rgba(255, 255, 255, 0.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tgw-item-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; font-size: 12px; color: rgba(255, 255, 255, 0.8); }
+.tgw-item-meta em { font-style: normal; min-width: 22px; padding: 1px 7px; border-radius: 11px; text-align: center; background: #fff; color: #766ac8; font-weight: 700; }
+.tgw-avatar {
+  flex: none; width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 22px; font-weight: 600; color: #fff; background: linear-gradient(#00c1b6, #009999);
+}
+.tgw-chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.tgw-head { display: flex; align-items: center; gap: 14px; padding: 10px 20px; background: #212121; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.tgw-head .tgw-avatar { width: 42px; height: 42px; font-size: 18px; }
+.tgw-head b { display: block; font-size: 17px; font-weight: 600; }
+.tgw-head small { font-size: 14px; color: #aaa; }
+.tgw-head small.live { color: #8774e1; }
+/* telegram's dark wallpaper: green-teal gradient with a faint dot pattern */
+.tgw-msgs {
+  flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 6px; padding: 16px 8% 18px;
+  background:
+    radial-gradient(rgba(255, 255, 255, 0.05) 1.5px, transparent 1.6px) 0 0 / 26px 26px,
+    linear-gradient(135deg, #2c3e2f 0%, #1e3a3a 40%, #2b2f4a 75%, #3a2f4a 100%);
+}
+.tgw-msgs::-webkit-scrollbar { display: none; }
+.tgw-msgs > :first-child { margin-top: auto; }
+.tgw-day, .tgw-empty { align-self: center; padding: 4px 12px; border-radius: 14px; background: rgba(0, 0, 0, 0.35); font-size: 14px; color: #fff; text-align: center; margin: 6px 0; }
+.tgw-empty { padding: 14px 22px; line-height: 1.5; font-size: 16px; color: #ddd; }
+.tgw-msg {
+  position: relative; max-width: 72%; padding: 7px 12px 6px; border-radius: 15px 15px 15px 4px;
+  background: #212121; font-size: 17px; line-height: 1.38; white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start;
+}
+.tgw-msg.out { align-self: flex-end; background: #766ac8; border-radius: 15px 15px 4px 15px; }
+.tgw-msg .who { display: block; font-size: 15px; font-weight: 600; color: #4fd1c5; margin-bottom: 2px; }
+.tgw-msg.out .who { display: none; }
+.tgw-msg time { float: right; margin: 8px 0 -4px 12px; font-size: 12px; color: rgba(255, 255, 255, 0.55); white-space: nowrap; }
+.tgw-msg.out time { color: rgba(255, 255, 255, 0.75); }
+.tgw-msg.out time::after { content: " ✓✓"; letter-spacing: -0.2em; }
+.tgw-msg.photo { padding: 3px; width: 66%; }
+.tgw-msg.photo img { display: block; width: 100%; max-height: 300px; object-fit: contain; border-radius: 12px; background: #0f0f0f; }
+.tgw-msg.photo .cap { display: block; padding: 6px 9px 3px; }
+.tgw-msg.photo.nocap time { position: absolute; right: 12px; bottom: 10px; margin: 0; padding: 1px 7px; border-radius: 10px; background: rgba(0, 0, 0, 0.45); color: #fff; }
+.tgw-msg.urgent { box-shadow: inset 3px 0 0 var(--red); }
+.tgw-msg.sim::before { content: "Simulation"; display: block; font-size: 12px; color: var(--yellow); }
+.tgw-msg.photo.sim::before { padding: 3px 9px 4px; }
+.tgw-msg a { color: #6ab3f3; }
+.tgw-input { display: flex; align-items: center; justify-content: space-between; margin: 0 8% 14px; padding: 12px 20px; border-radius: 16px; background: #212121; color: #707579; font-size: 16px; }
+.tgw-input i { font-style: normal; color: #8774e1; font-size: 20px; }
+
+/* push banner on the other helping slides, like a phone notification */
+.tg-push {
+  position: absolute; left: 50%; top: 86px; margin-left: -280px; z-index: 41; width: 560px; display: grid; grid-template-columns: 52px 1fr; gap: 14px;
+  padding: 14px 18px; border-radius: 18px; background: rgba(33, 33, 33, 0.97); border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55); font-family: "Segoe UI", Roboto, system-ui, sans-serif;
+}
+.tg-push .tgw-avatar { width: 52px; height: 52px; font-size: 20px; }
+.tg-push small { display: block; font-size: 13px; color: #8774e1; font-weight: 600; letter-spacing: 0.04em; }
+.tg-push b { display: block; font-size: 17px; }
+.tg-push p { margin: 2px 0 0; font-size: 16px; color: #ccc; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
+.tg-push.urgent { border-color: rgba(255, 38, 64, 0.7); }
 
 /* --- emergency stop and toasts --- */
 .estop {

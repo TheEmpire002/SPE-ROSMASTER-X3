@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
+from collections import deque
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -21,6 +23,107 @@ class TelegramError(Exception):
 
 
 _state_lock = threading.RLock()
+
+# chat mirror: what the bot sent and read since the server started
+_log_lock = threading.Lock()
+_log: deque[dict] = deque(maxlen=config.TELEGRAM_CHAT_LOG_SIZE)
+_log_next_id = 1
+# --mock without credentials: messages only land in the mirror
+_simulated = False
+_info_lock = threading.Lock()
+_info: dict = {}
+_info_asked = float("-inf")
+
+
+def _remember(sender: str, text: str, *, name: str | None = None,
+              image: bytes | None = None, mime: str | None = None, simulated: bool = False) -> None:
+    global _log_next_id
+    with _log_lock:
+        _log.append({
+            "id": _log_next_id, "zeit": time.time(), "von": sender, "name": name,
+            "text": text, "simuliert": simulated,
+            "_bild": image, "_mime": mime,
+        })
+        _log_next_id += 1
+
+
+def chat_log(after: int = 0) -> list[dict]:
+    """Mirrored messages newer than the id `after`, oldest first."""
+    with _log_lock:
+        entries = [entry for entry in _log if entry["id"] > after]
+    return [
+        {**{key: value for key, value in entry.items() if not key.startswith("_")},
+         "bild": f"/telegram/bild/{entry['id']}" if entry["_bild"] else None}
+        for entry in entries
+    ]
+
+
+def latest_id() -> int:
+    """Id of the newest mirrored message, 0 when there is none yet."""
+    with _log_lock:
+        return _log_next_id - 1
+
+
+def chat_image(entry_id: int) -> tuple[bytes, str] | None:
+    """Image of a mirrored message, None once it dropped out of the log."""
+    with _log_lock:
+        for entry in _log:
+            if entry["id"] == entry_id and entry["_bild"]:
+                return entry["_bild"], entry["_mime"]
+    return None
+
+
+def set_simulated(simulated: bool) -> None:
+    """Without credentials, record messages in the mirror instead of failing."""
+    global _simulated
+    _simulated = bool(simulated)
+
+
+def is_simulated() -> bool:
+    return _simulated and not is_configured()
+
+
+def is_configured() -> bool:
+    try:
+        _credentials()
+        return True
+    except TelegramError:
+        return False
+
+
+def _target() -> tuple[str, str] | None:
+    # none means: simulate, the message only goes into the mirror
+    try:
+        return _credentials()
+    except TelegramError:
+        if _simulated:
+            return None
+        raise
+
+
+def chat_info() -> dict:
+    """Bot and chat names for the mirror; asked once, then cached."""
+    global _info, _info_asked
+    with _info_lock:
+        if _info or time.monotonic() - _info_asked < config.TELEGRAM_INFO_RETRY_S:
+            return dict(_info)
+        _info_asked = time.monotonic()
+        try:
+            _, chat_id = _credentials()
+            bot = _request("getMe", {}).get("result")
+            chat = _request("getChat", {"chat_id": chat_id}).get("result")
+        except TelegramError:
+            return {}
+        bot = bot if isinstance(bot, dict) else {}
+        chat = chat if isinstance(chat, dict) else {}
+        names = (chat.get("title"), " ".join(filter(None, (chat.get("first_name"), chat.get("last_name")))))
+        _info = {
+            "bot": bot.get("first_name") if isinstance(bot.get("first_name"), str) else None,
+            "bot_benutzer": bot.get("username") if isinstance(bot.get("username"), str) else None,
+            "chat": next((name for name in names if isinstance(name, str) and name), None),
+            "gruppe": chat.get("type") in ("group", "supergroup"),
+        }
+        return dict(_info)
 
 
 def _read_state() -> dict:
@@ -106,8 +209,7 @@ def _send_message(text: str, *, markdown: bool = False) -> None:
         raise TelegramError("Nachricht enthält ungültige Zeichen") from None
     if length > config.TELEGRAM_MAX_MESSAGE_UTF16:
         raise TelegramError(f"Nachricht ist zu lang (höchstens {config.TELEGRAM_MAX_MESSAGE_UTF16} Zeichen)")
-    token, chat_id = _credentials()
-    payload = {"chat_id": chat_id, "text": text}
+    payload = {"text": text}
     if markdown:
         try:
             from telegramify_markdown import convert
@@ -120,6 +222,11 @@ def _send_message(text: str, *, markdown: bool = False) -> None:
             raise TelegramError(f"Nachricht ist zu lang (höchstens {config.TELEGRAM_MAX_MESSAGE_UTF16} Zeichen)")
         payload["text"] = rendered
         payload["entities"] = [entity.to_dict() for entity in entities]
+    target = _target()
+    if target is None:
+        _remember("robi", payload["text"], simulated=True)
+        return
+    token, payload["chat_id"] = target
     request = Request(
         f"https://api.telegram.org/bot{token}/sendMessage",
         data=json.dumps(payload).encode("utf-8"),
@@ -135,6 +242,7 @@ def _send_message(text: str, *, markdown: bool = False) -> None:
         raise TelegramError(f"Telegram hat die Nachricht abgelehnt (HTTP {exc.code})") from None
     except (URLError, OSError, ValueError):
         raise TelegramError("Telegram ist nicht erreichbar") from None
+    _remember("robi", payload["text"])
 
 
 def _request(method: str, payload: dict) -> dict:
@@ -275,6 +383,10 @@ class CommandService:
             elif authorized and name == config.TELEGRAM_STATUS_COMMAND:
                 response = None
             _write_state(state)
+        # the mirror shows what people wrote in the chat, commands included
+        if str(chat.get("id")) == chat_id and isinstance(text, str) and text.strip():
+            author = sender.get("first_name") or sender.get("username")
+            _remember("mensch", text, name=author if isinstance(author, str) else None)
         if authorized and response is None:
             try:
                 if name == "/help":
@@ -337,7 +449,12 @@ def send_photo(data: bytes, mime: str = "image/jpeg", *, caption: str | None = N
         raise TelegramError("Bild ist leer")
     if mime not in ("image/jpeg", "image/png"):
         mime = "image/jpeg"
-    token, chat_id = _credentials()
+    caption = caption[:config.TELEGRAM_MAX_CAPTION] if caption else None
+    target = _target()
+    if target is None:
+        _remember("robi", caption or "", image=data, mime=mime, simulated=True)
+        return
+    token, chat_id = target
     boundary = "----rosmaster-" + uuid.uuid4().hex
     filename = "bild.png" if mime == "image/png" else "bild.jpg"
     fields = (
@@ -349,7 +466,7 @@ def send_photo(data: bytes, mime: str = "image/jpeg", *, caption: str | None = N
         fields += (
             f"--{boundary}\r\n"
             "Content-Disposition: form-data; name=\"caption\"\r\n\r\n"
-            f"{caption[:config.TELEGRAM_MAX_CAPTION]}\r\n"
+            f"{caption}\r\n"
         )
     fields = (fields + (
         f"--{boundary}\r\n"
@@ -372,3 +489,4 @@ def send_photo(data: bytes, mime: str = "image/jpeg", *, caption: str | None = N
         raise TelegramError(f"Telegram hat das Foto abgelehnt (HTTP {exc.code})") from None
     except (URLError, OSError, ValueError):
         raise TelegramError("Telegram ist nicht erreichbar") from None
+    _remember("robi", caption or "", image=data, mime=mime)

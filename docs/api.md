@@ -1316,6 +1316,47 @@ resume - Nachrichten aktivieren
 status - Status anzeigen
 ```
 
+#### Chat mirror
+
+The Bot API cannot read a chat's history, and Telegram Web refuses to be
+shown in a frame (`X-Frame-Options: deny`). So the server remembers the last
+`TELEGRAM_CHAT_LOG_SIZE` messages it **successfully** sent (texts, alerts,
+healthbot reports, photos with captions) and the text messages it read from
+the configured chat (only while command polling runs, i.e. with
+`allowed_user_ids`). The log lives in RAM and starts empty with every server
+start. The presenter page draws it like Telegram Web.
+
+| Endpoint                     | Purpose |
+| ---------------------------- | ------- |
+| `GET /telegram/verlauf?nach=<id>` | messages with an id greater than `nach` (default 0), oldest first |
+| `GET /telegram/bild/<id>`    | the image of a mirrored photo message (404 once it dropped out of the log) |
+| `POST /telegram/bild`        | body `{"quelle": "karte" \| "kamera"}`: sends the loaded map or the default camera's frame to the chat, like `/map` and `/photo`; refused while paused |
+
+```json
+{"eingerichtet": true, "simulation": false, "pausiert": false,
+ "bot": "Robi", "bot_benutzer": "robi_x3_bot", "chat": "Team Robi", "gruppe": true,
+ "neueste": 12,
+ "nachrichten": [
+   {"id": 12, "zeit": 1765360000.5, "von": "robi", "name": null,
+    "text": "Karte", "simuliert": false, "bild": "/telegram/bild/12"},
+   {"id": 11, "...": "..."}]}
+```
+
+`von` is `"robi"` (sent by the bot) or `"mensch"` (written in the chat;
+`name` is the sender's first name). Bot and chat names come from `getMe`
+and `getChat` once and are cached (`null` while unknown or not set up).
+`neueste` is the newest id overall: when it is smaller than the id a client
+already has, the server restarted and the client starts again at 0.
+
+In `--mock` without credentials, sending does not fail: messages only land
+in the mirror with `"simuliert": true` and `"simulation": true`, so the
+presenter page can be rehearsed. With credentials, `--mock` sends for real.
+
+Unlike the rest of the API, the `/telegram/` routes send no CORS header:
+foreign web pages must not read chat texts, names or photos (the presenter
+page is served by the robot itself). `POST /telegram/bild` accepts only
+`application/json`, like `/telegram/send`.
+
 Other Python code may call `rosmaster_assist.telegram.send_message(text,
 markdown=False)`; callers must handle `TelegramError` and run it outside
 the event loop. This does not automatically connect any robot event to
@@ -2243,7 +2284,10 @@ architecture, driving, lidar, map, 3D room, AI, interaction, speech,
 healthbot, Telegram, thanks. Each station shows live data and has buttons
 that send the normal commands over `/ws` (`move`, `turn`, `goto`, `home`,
 `collision`, `interaction_start`, `follow`, `say`, `health_check`, ...), so
-the watchdog and all limits apply as usual. It uses no new endpoints.
+the watchdog and all limits apply as usual. The Telegram station shows the
+real chat through the chat mirror (`/telegram/verlauf`, see Telegram) in a
+Telegram Web look-alike; the healthbot and fall stations poll it too and
+show a phone-style push banner when the robot writes to the chat.
 
 The look follows the team's slide deck (Siemens colours, animated
 interstitials between slides). Each `<section>` picks its interstitial with

@@ -1202,6 +1202,11 @@ const director = (() => {
       [null, "Period", false, null, hb("next")],
       [null, "Comma", false, null, hb("prev")],
     ],
+    telegram: [
+      ["1", "Digit1", false, "Grüße senden", () => { hooks.telegram.send("gruss"); return "Sende Grüße …"; }],
+      ["2", "Digit2", false, "Karte schicken", () => { hooks.telegram.send("karte"); return "Sende Karte …"; }],
+      ["3", "Digit3", false, "Kamerafoto schicken", () => { hooks.telegram.send("foto"); return "Sende Foto …"; }],
+    ],
     interaktion: [
       ["1", "Digit1", false, "Interaktion an", () => quiet({ type: "interaction_start" }) && "Interaktion an"],
       ["2", "Digit2", false, "Folge mir", () => quiet({ type: "follow" }) && "Folgt"],
@@ -3495,32 +3500,183 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   hooks.healthbot.simulate = simulatePerson;
 })();
 
-// --- 12: telegram --------------------------------------------------------------------
+// --- 12: telegram: live mirror of the real chat --------------------------------------
+// telegram web refuses to be shown in a frame, so the server keeps what the bot sent
+// and read since it started and this slide draws it like telegram web. the helping
+// slides poll as well and drop a push banner when robi writes
 (() => {
-  $("tg-send").addEventListener("click", async (e) => {
-    const button = e.currentTarget;
+  const mirror = { last: 0, loaded: false, info: {}, unread: 0, onSlide: false };
+  const chat = $("tg-chat");
+  const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  const initial = (name) => (String(name || "").trim().charAt(0) || "R").toUpperCase();
+  const botName = () => mirror.info.bot || "Robi";
+  const isAlarm = (m) => m.von === "robi" && /NOTFALL/.test(m.text || "");
+
+  function header(d) {
+    const name = d.chat || d.bot || "Robi";
+    $("tg-head-name").textContent = name;
+    $("tg-side-name").textContent = name;
+    $("tg-head-avatar").textContent = $("tg-side-avatar").textContent = initial(name);
+    const sub = $("tg-head-sub");
+    sub.textContent = d.simulation
+      ? "Simulation: Telegram ist nicht eingerichtet"
+      : !d.eingerichtet
+        ? "Telegram ist nicht eingerichtet"
+        : (d.gruppe ? `Gruppe mit Bot ${d.bot || ""}`.trim() : d.bot_benutzer ? `Bot · @${d.bot_benutzer}` : "Bot") + (d.pausiert ? " · Meldungen pausiert" : "");
+    sub.classList.toggle("live", !!d.eingerichtet && !d.pausiert);
+    $("tg-live").className = `tgw-live${d.simulation ? " sim" : d.eingerichtet ? " on" : ""}`;
+    $("tg-live").textContent = d.simulation ? "SIMULATION" : "LIVE";
+  }
+
+  function bubble(m) {
+    const out = m.von === "mensch";
+    const el = document.createElement("div");
+    el.className = ["tgw-msg", out && "out", m.bild && "photo", m.bild && !m.text && "nocap", m.simuliert && "sim", isAlarm(m) && "urgent"].filter(Boolean).join(" ");
+    const time = `<time>${clock(m.zeit)}</time>`;
+    const text = escapeHtml(m.text || "");
+    // telegram names the sender only in groups
+    let html = mirror.info.gruppe && !out ? `<span class="who">${escapeHtml(botName())}</span>` : "";
+    if (m.bild) html += `<img src="${escapeHtml(m.bild)}" alt="Bild von Robi">` + (m.text ? `<span class="cap">${text}${time}</span>` : time);
+    else html += text + time;
+    el.innerHTML = html;
+    const img = el.querySelector("img");
+    if (img) img.addEventListener("load", () => scrollDown(false));
+    return el;
+  }
+
+  function scrollDown(smooth) {
+    chat.scrollTo({ top: chat.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  }
+
+  function add(m, animate) {
+    $("tg-empty").hidden = true;
+    const el = bubble(m);
+    chat.append(el);
+    // as many as the server keeps (TELEGRAM_CHAT_LOG_SIZE in config.py)
+    while (chat.querySelectorAll(".tgw-msg").length > 40) chat.querySelector(".tgw-msg").remove();
+    if (animate && hasGsap && !SHOT) {
+      const origin = m.von === "mensch" ? "100% 100%" : "0% 100%";
+      gsap.fromTo(el, { y: 40, scale: 0.85, opacity: 0, transformOrigin: origin }, { y: 0, scale: 1, opacity: 1, duration: 0.55, ease: "back.out(1.7)", clearProps: "transform" });
+    }
+    scrollDown(animate);
+    $("tg-side-last").textContent = (m.von === "mensch" ? "Du: " : "") + (m.bild ? `📷 ${m.text || "Foto"}` : (m.text || "").split("\n")[0]);
+    $("tg-side-time").textContent = clock(m.zeit);
+  }
+
+  function badge() {
+    $("tg-side-badge").hidden = mirror.unread === 0;
+    $("tg-side-badge").textContent = mirror.unread;
+  }
+
+  let pushTimer = null;
+  function push(m) {
+    const el = $("tg-push");
+    const body = m.bild ? `📷 ${m.text || "Foto"}` : m.text || "";
+    el.innerHTML = `<span class="tgw-avatar">${escapeHtml(initial(mirror.info.chat || botName()))}</span>`
+      + `<div><small>TELEGRAM · jetzt</small><b>${escapeHtml(mirror.info.chat || botName())}</b><p>${escapeHtml(body)}</p></div>`;
+    el.classList.toggle("urgent", isAlarm(m));
+    el.hidden = false;
+    if (hasGsap) gsap.fromTo(el, { y: -120, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6, ease: "back.out(1.4)" });
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(hidePush, 7000);
+  }
+
+  function hidePush() {
+    clearTimeout(pushTimer);
+    const el = $("tg-push");
+    if (el.hidden) return;
+    if (hasGsap) gsap.to(el, { y: -120, opacity: 0, duration: 0.4, ease: "power2.in", onComplete: () => { el.hidden = true; } });
+    else el.hidden = true;
+  }
+
+  function reset() {
+    mirror.last = 0;
+    mirror.loaded = false;
+    for (const el of chat.querySelectorAll(".tgw-msg")) el.remove();
+    $("tg-empty").hidden = false;
+    $("tg-side-last").textContent = "Noch keine Nachrichten";
+    $("tg-side-time").textContent = "";
+  }
+
+  async function refresh() {
+    let d = await api(`/telegram/verlauf?nach=${mirror.last}`);
+    // the server restarted and counts from one again
+    if (d.neueste < mirror.last) {
+      reset();
+      d = await api("/telegram/verlauf?nach=0");
+    }
+    mirror.info = d;
+    header(d);
+    const fresh = mirror.loaded;
+    for (const m of d.nachrichten || []) {
+      // a send button and the poller may fetch the same messages
+      if (m.id <= mirror.last) continue;
+      mirror.last = m.id;
+      add(m, fresh && mirror.onSlide);
+      if (fresh && !mirror.onSlide && m.von === "robi") {
+        mirror.unread += 1;
+        push(m);
+      }
+    }
+    mirror.loaded = true;
+    badge();
+  }
+
+  const poll = poller(refresh, 1500);
+  // the healthbot and the fall watch send telegram reports, so they listen too
+  for (const id of ["healthbot", "sturz"]) {
+    const hook = hooks[id] || (hooks[id] = {});
+    const { enter, leave } = hook;
+    hook.enter = function (...args) { if (enter) enter.apply(this, args); poll.start(); };
+    hook.leave = function (...args) { if (leave) leave.apply(this, args); poll.stop(); hidePush(); };
+  }
+
+  const status = (text, warn = false) => {
+    $("tg-status").textContent = text;
+    $("tg-status").classList.toggle("warn", warn);
+  };
+
+  async function sendKind(kind) {
+    const button = $({ gruss: "tg-send", karte: "tg-map", foto: "tg-photo" }[kind]);
+    if (button.disabled) return "Sendet schon …";
     button.disabled = true;
-    const time = new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-    const text = `Grüße aus der Präsentation! Robi ist live dabei (${time} Uhr).`;
-    $("tg-status").textContent = "Sende …";
-    $("tg-status").classList.remove("warn");
+    status(kind === "gruss" ? "Sende …" : "Bild wird erstellt und gesendet …");
     try {
-      await api("/telegram/send", { json: { text, markdown: false } });
-      const msg = document.createElement("div");
-      msg.className = "msg new";
-      msg.innerHTML = `${escapeHtml(text)}<time>${time}</time>`;
-      const chat = $("tg-chat");
-      chat.append(msg);
-      if (hasGsap) gsap.fromTo(msg, { y: 40, scale: 0.8, opacity: 0, transformOrigin: "0% 100%" }, { y: 0, scale: 1, opacity: 1, duration: 0.6, ease: "back.out(1.8)" });
-      while (chat.children.length > 6) chat.firstElementChild.remove();
-      $("tg-status").textContent = "Gesendet, schaut aufs Handy!";
+      if (kind === "gruss") {
+        const time = new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+        await api("/telegram/send", { json: { text: `Grüße aus der Präsentation! Robi ist live dabei (${time} Uhr).`, markdown: false } });
+      } else {
+        await api("/telegram/bild", { json: { quelle: kind === "karte" ? "karte" : "kamera" } });
+      }
+      status(mirror.info.simulation ? "Simuliert: erscheint nur hier im Spiegel" : "Gesendet, schaut aufs Handy!");
+      await refresh().catch(() => {});
     } catch (err) {
-      $("tg-status").textContent = `Nicht gesendet: ${err.message}`;
-      $("tg-status").classList.add("warn");
+      status(`Nicht gesendet: ${err.message}`, true);
     } finally {
       button.disabled = false;
     }
-  });
+    return "Gesendet";
+  }
+
+  $("tg-send").addEventListener("click", () => sendKind("gruss"));
+  $("tg-map").addEventListener("click", () => sendKind("karte"));
+  $("tg-photo").addEventListener("click", () => sendKind("foto"));
+
+  hooks.telegram = {
+    enter() {
+      mirror.onSlide = true;
+      hidePush();
+      poll.start();
+      // the badge shows what came in meanwhile, then it counts as read
+      setTimeout(() => { if (mirror.onSlide) { mirror.unread = 0; badge(); } }, 2500);
+      requestAnimationFrame(() => scrollDown(false));
+    },
+    leave() {
+      mirror.onSlide = false;
+      poll.stop();
+    },
+    send: sendKind,
+  };
 })();
 
 // --- 13: thanks: robot with sparkles ------------------------------------------------

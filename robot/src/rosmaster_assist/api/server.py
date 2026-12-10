@@ -204,6 +204,20 @@ def _loop_error(name: str) -> None:
         log.exception("Error in %s -- continuing", name)
 
 
+class _CorsExceptPrivate(CORSMiddleware):
+    """CORS for the api, but not for the telegram chat mirror."""
+
+    # chat texts, names and photos should not be readable by foreign pages,
+    # the presenter page is served by this server and needs no cors
+    PRIVATE_PREFIX = "/telegram/"
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path", "").startswith(self.PRIVATE_PREFIX):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     """Builds the server application around a driver."""
 
@@ -375,6 +389,8 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         watchdog.recording = recording
 
     telegram_commands = telegram.CommandService()
+    # in the simulation without credentials messages only reach the chat mirror
+    telegram.set_simulated(use_mock_camera)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -530,7 +546,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
     # browser even if they are not served by this server (see docs/api.md).
     # There is no login anyway -- whoever is on the Wi-Fi can control the
     # robot.
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])
+    app.add_middleware(_CorsExceptPrivate, allow_origins=["*"], allow_methods=["GET"])
 
     # Gets the lidar and lidar odometry to feed them into ROS: slam_toolbox
     # in the container needs /scan and TF, and this server holds both. In
@@ -1344,6 +1360,61 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         try:
             await asyncio.to_thread(
                 telegram.send_message, data["text"], markdown=data.get("markdown", False))
+        except telegram.TelegramError as exc:
+            return JSONResponse({"fehler": str(exc)}, status_code=400)
+        return {"ok": True}
+
+    @app.get("/telegram/verlauf")
+    async def telegram_history(nach: int = Query(0, ge=0)):
+        """Chat mirror for the presenter page: messages since the server started."""
+        simulated = telegram.is_simulated()
+        configured = not simulated and telegram.is_configured()
+        info = await asyncio.to_thread(telegram.chat_info) if configured else {}
+        return {
+            "eingerichtet": configured, "simulation": simulated,
+            "pausiert": telegram.notifications_paused(),
+            "bot": info.get("bot"), "bot_benutzer": info.get("bot_benutzer"),
+            "chat": info.get("chat"), "gruppe": bool(info.get("gruppe")),
+            # a smaller id than the client knows means the server restarted
+            "neueste": telegram.latest_id(),
+            "nachrichten": telegram.chat_log(nach),
+        }
+
+    @app.get("/telegram/bild/{nachricht}")
+    async def telegram_image(nachricht: int):
+        image = telegram.chat_image(nachricht)
+        if image is None:
+            return JSONResponse({"fehler": "Bild nicht mehr vorhanden"}, status_code=404)
+        return Response(image[0], media_type=image[1], headers={"Cache-Control": "max-age=3600"})
+
+    @app.post("/telegram/bild")
+    async def telegram_send_image(request: Request):
+        """Body: {"quelle": "karte" | "kamera"}, sends the map or a camera photo."""
+        # json only: a foreign page cannot send that without a cors preflight
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            return JSONResponse({"fehler": "JSON erforderlich"}, status_code=415)
+        try:
+            data = await request.json()
+        except ValueError:
+            data = None
+        source = data.get("quelle") if isinstance(data, dict) else None
+        if source not in ("karte", "kamera"):
+            return JSONResponse({"fehler": '{"quelle": "karte" | "kamera"} erwartet'},
+                                status_code=400)
+        if telegram.notifications_paused():
+            return JSONResponse({"fehler": "Telegram-Nachrichten sind pausiert"}, status_code=400)
+        if source == "karte":
+            image = await _telegram_map()
+            if image is None:
+                return JSONResponse({"fehler": "Es ist keine Karte geladen"}, status_code=400)
+        else:
+            photo = await _telegram_photo()
+            if photo is None:
+                return JSONResponse({"fehler": "Noch kein aktuelles Kamerabild"}, status_code=400)
+            image = (photo[0], photo[1], "Blick durch Robis Kamera")
+        try:
+            await asyncio.to_thread(telegram.send_photo, image[0], image[1], caption=image[2])
         except telegram.TelegramError as exc:
             return JSONResponse({"fehler": str(exc)}, status_code=400)
         return {"ok": True}
