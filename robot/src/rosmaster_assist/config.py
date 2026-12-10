@@ -1402,14 +1402,17 @@ MAP_PHOTO_CAMERA = "orientierung"
 MAP_PHOTO_FRAME_MAX_AGE_S = 0.3
 
 # --- Room and corridor labels --------------------------------------------------------
-# details in mapping/labels.py: rectangles drawn on /map with a name ("3.18"),
+# details in mapping/labels.py: polygons tapped on /map with a name ("3.18"),
 # the emergency report names the place with them ("Notfall in 3.18")
 # longest name; a door sign fits easily
 MAP_LABEL_NAME_MAX = 40
-# shortest side (m) of a rectangle, smaller ones are a slip of the finger
+# shortest side (m) of a rectangle, or the square root of the smallest polygon
+# area; smaller ones are a slip of the finger
 MAP_LABEL_MIN_SIZE_M = 0.5
 # labels per map, keeps the file and the page small
 MAP_LABEL_MAX = 200
+# corners of one polygon label; a room with alcoves needs a dozen at most
+MAP_LABEL_POINTS_MAX = 64
 
 # all-round panorama at a point (mapping/panorama.py): shots per turn (the
 # orbbec sees 66 deg, so 12 shots of 30 deg overlap by a third), rest after

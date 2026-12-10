@@ -129,6 +129,45 @@ check("old labels set aside, not deleted", len(aside) == 1 and not path.exists()
 fresh = again.add("3.18", "raum", 2.0, 1.0, 5.0, 3.5)
 check("new labels in the new map", isinstance(fresh, dict) and fresh["id"] == "b1", str(fresh))
 
+# --- polygons (new 10.12.) ---
+loc.occ_map = FakeMap("vieleck", "p1")
+poly = lb.MapLabels(tmp, loc)
+# an L: 4 m x 4 m with the top right 2 m x 2 m cut away
+ell = [[0, 0], [4, 0], [4, 2], [2, 2], [2, 4], [0, 4]]
+shape = poly.add("Labor", "raum", points=ell)
+check("polygon added", isinstance(shape, dict) and len(shape["punkte"]) == 6, str(shape))
+if isinstance(shape, dict):
+    check("polygon: bounding box kept as x0..y1",
+          (shape["x0"], shape["y0"], shape["x1"], shape["y1"]) == (0, 0, 4, 4), str(shape))
+check("polygon: inside the arm", poly.name_at(3.0, 1.0) == "Labor")
+check("polygon: in the cut-away corner is outside", poly.name_at(3.0, 3.0) is None)
+check("polygon: on an edge counts as inside", poly.name_at(2.0, 3.0) == "Labor")
+check("polygon: a closing repeat of the first corner is dropped",
+      isinstance(r := poly.add("Zu", "flur", points=[[5, 0], [7, 0], [7, 2], [5, 0]]), dict)
+      and len(r["punkte"]) == 3, str(r))
+check("polygon: fewer than 3 points refused", isinstance(poly.add("Strich", "raum", points=[[0, 0], [1, 1]]), str))
+check("polygon: crossing edges refused",
+      "kreuzen" in str(poly.add("Fliege", "raum", points=[[0, 0], [2, 2], [2, 0], [0, 2]])))
+check("polygon: tiny area refused", "klein" in str(poly.add("Fleck", "raum", points=[[0, 0], [0.3, 0], [0, 0.3]])))
+check("polygon: bad numbers refused", isinstance(poly.add("Text", "raum", points=[["a", 0], [1, 0], [0, 1]]), str))
+check("polygon: neither points nor corners refused", isinstance(poly.add("Nichts", "raum"), str))
+small_room = poly.add("Kammer", "raum", points=[[0.5, 0.5], [1.5, 0.5], [1.5, 1.5], [0.5, 1.5]])
+check("polygon: the smaller area wins inside a bigger one", poly.name_at(1.0, 1.0) == "Kammer",
+      str(poly.name_at(1.0, 1.0)))
+check("polygon: stored and loaded with its corners",
+      next(b for b in lb.MapLabels(tmp, loc).listing()["beschriftungen"] if b["name"] == "Labor")["punkte"] == ell)
+
+# a label file from before 10.12. (rectangles only) still works
+loc.occ_map = FakeMap("alt", "a1")
+(tmp / "alt_beschriftungen.json").write_text(
+    '{"frame_id": "a1", "beschriftungen": [{"id": "b1", "name": "3.18", "art": "raum",'
+    ' "x0": 0, "y0": 0, "x1": 2, "y1": 3}]}', encoding="utf-8")
+old = lb.MapLabels(tmp, loc)
+first = old.listing()["beschriftungen"][0]
+check("old rectangle label gets its four corners", first.get("punkte") == [[0, 0], [2, 0], [2, 3], [0, 3]],
+      str(first))
+check("old rectangle label: still found", old.name_at(1.0, 1.5) == "3.18")
+
 # --- unreadable file ---
 loc.occ_map = FakeMap("kaputt", "x1")
 (tmp / "kaputt_beschriftungen.json").write_text("{nicht json", encoding="utf-8")
@@ -156,6 +195,9 @@ async def web_cases() -> None:
     check("web: list", data["karte"] == "etage3" and len(data["beschriftungen"]) == 1, str(data))
     new = await add(LabelRequest(name="Teeküche", art="raum", x0=6, y0=1, x1=8, y1=3))
     check("web: add", new["name"] == "Teeküche" and new["id"] == "b2", str(new))
+    tri = await add(LabelRequest(name="Nische", art="raum", punkte=[[9, 1], [11, 1], [10, 3]]))
+    check("web: add a polygon", tri["punkte"] == [[9, 1], [11, 1], [10, 3]] and tri["id"] == "b3", str(tri))
+    check("web: delete the polygon", (await delete("b3")) == {"geloescht": "b3"})
     try:
         await add(LabelRequest(name="Ecke", art="raum", x0=0, y0=0, x1=0.1, y1=0.1))
         check("web: too small is 400", False)

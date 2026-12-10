@@ -57,14 +57,16 @@ class ReturnRequest(BaseModel):
 
 
 class LabelRequest(BaseModel):
-    """A room or corridor rectangle on the map (m, map frame), two opposite corners."""
+    """A room or corridor on the map (m, map frame): ``punkte`` as polygon corners
+    (new 10.12.), or as before a rectangle from two opposite corners."""
 
     name: str = Field(max_length=200)
     art: str = "raum"
-    x0: float
-    y0: float
-    x1: float
-    y1: float
+    punkte: list[list[float]] | None = None
+    x0: float | None = None
+    y0: float | None = None
+    x1: float | None = None
+    y1: float | None = None
 
 
 class PanoramaRequest(BaseModel):
@@ -327,7 +329,8 @@ def create_mapping_router(manager: MappingManager | None = None, drive=None) -> 
     @router.post("/api/mapping/beschriftungen")
     async def labels_add(request: LabelRequest) -> dict[str, Any]:
         result = await run_in_threadpool(_labels().add, request.name, request.art,
-                                         request.x0, request.y0, request.x1, request.y1)
+                                         request.x0, request.y0, request.x1, request.y1,
+                                         request.punkte)
         if isinstance(result, str):
             raise HTTPException(status_code=409 if result == NO_MAP else 400, detail=result)
         return result

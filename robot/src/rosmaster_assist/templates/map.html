@@ -245,7 +245,11 @@
                 <option value="flur">Flur</option>
               </select>
             </div>
-            <button id="raumModus" class="secondary" type="button" style="margin-top:9px" disabled>▭ Rechteck auf die Karte ziehen</button>
+            <button id="raumModus" class="secondary" type="button" style="margin-top:9px" disabled>⬠ Ecken auf der Karte antippen</button>
+            <div class="button-row" id="raumEcken" style="margin-top:7px" hidden>
+              <button id="raumFertig" class="primary" type="button" disabled>✓ Fertig</button>
+              <button id="raumZurueck" type="button" disabled>↶ Punkt zurück</button>
+            </div>
             <div id="raumNamenListe" class="saved-list" style="margin-top:7px"></div>
           </div>
 
@@ -399,8 +403,12 @@
       let liveDriveOk = false;
       // Pose in the map, current drive, trail, frontiers (packet "ortung").
       let localization = null;
-      // What a tap on the map means: null, 'ziel' or 'pose'.
+      // What a tap on the map means: null, 'ziel', 'pose', 'person' or 'label'.
       let mode = null;
+      // corners of the room or corridor being tapped (map frame), and the
+      // pointer over the map for the line to the next corner
+      let polygon = [];
+      let labelHover = null;
       // photos of the current map (GET /api/mapping/fotos), reloaded when "stand" moves
       let photos = [];
       let photoStand = null;
@@ -1000,25 +1008,75 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         for (const b of labels) {
-          const [ax, ay] = worldToCanvas(b.x0, b.y0);
-          const [bx, by] = worldToCanvas(b.x1, b.y1);
-          const x = Math.min(ax, bx), y = Math.min(ay, by);
-          const w = Math.abs(bx - ax), h = Math.abs(by - ay);
+          // polygons since 10.12.; older labels only have the rectangle
+          const corners = (b.punkte && b.punkte.length >= 3) ? b.punkte
+            : [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
+          const pts = corners.map(([x, y]) => worldToCanvas(x, y));
           const color = b.art === 'flur' ? '#8fa3b8' : '#a0b4ff';
           ctx.fillStyle = color + '1f';
           ctx.strokeStyle = color;
           ctx.lineWidth = 1.5 * dpr;
           ctx.setLineDash([6 * dpr, 4 * dpr]);
-          ctx.fillRect(x, y, w, h);
-          ctx.strokeRect(x, y, w, h);
+          ctx.beginPath();
+          pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          const [cx, cy] = labelCenter(pts);
           // dark outline keeps the name readable on walls and free space
           ctx.setLineDash([]);
           ctx.lineWidth = 3 * dpr;
           ctx.strokeStyle = '#101720';
-          ctx.strokeText(b.name, x + w / 2, y + h / 2);
+          ctx.strokeText(b.name, cx, cy);
           ctx.fillStyle = color;
-          ctx.fillText(b.name, x + w / 2, y + h / 2);
+          ctx.fillText(b.name, cx, cy);
         }
+        ctx.restore();
+      }
+
+      // where the name goes: the area centroid, the corner mean for degenerate shapes
+      function labelCenter(pts) {
+        let a = 0, cx = 0, cy = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const [x0, y0] = pts[i];
+          const [x1, y1] = pts[(i + 1) % pts.length];
+          const f = x0 * y1 - x1 * y0;
+          a += f;
+          cx += (x0 + x1) * f;
+          cy += (y0 + y1) * f;
+        }
+        if (Math.abs(a) < 1e-6) {
+          return [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length];
+        }
+        return [cx / (3 * a), cy / (3 * a)];
+      }
+
+      // the room or corridor being tapped: corners, edges, the line to the pointer
+      function drawPolygonDraft() {
+        if (mode !== 'label' || !mapPayload) return;
+        const pts = polygon.map(([x, y]) => worldToCanvas(x, y));
+        ctx.save();
+        ctx.strokeStyle = '#a0b4ff';
+        ctx.fillStyle = '#a0b4ff33';
+        ctx.lineWidth = 2 * dpr;
+        if (pts.length) {
+          ctx.beginPath();
+          pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          if (labelHover) ctx.lineTo(labelHover.x, labelHover.y);
+          if (pts.length >= 3) {
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.stroke();
+        }
+        pts.forEach(([x, y], i) => {
+          ctx.beginPath();
+          // the first corner bigger: tapping it closes the shape
+          const closable = i === 0 && pts.length >= 3;
+          ctx.arc(x, y, (closable ? 7 : 4) * dpr, 0, Math.PI * 2);
+          ctx.fillStyle = closable ? '#ffffff' : '#a0b4ff';
+          ctx.fill();
+        });
         ctx.restore();
       }
 
@@ -1039,6 +1097,7 @@
         drawLabels();
         drawPhotos();
         drawLocalization();
+        drawPolygonDraft();
         drawAim();
         if (menuAt) drawDot(menuAt.x, menuAt.y, '#ffffff', 4);
       }
@@ -1048,16 +1107,7 @@
         if (!pointer || !mode || pointer.curX == null || !mapPayload) return;
         const sx = pointer.lokalX, sy = pointer.lokalY;
         const dx = pointer.curX - sx, dy = pointer.curY - sy;
-        if (mode === 'label') {
-          ctx.save();
-          ctx.strokeStyle = '#a0b4ff';
-          ctx.fillStyle = '#a0b4ff33';
-          ctx.lineWidth = 2 * dpr;
-          ctx.fillRect(Math.min(sx, pointer.curX), Math.min(sy, pointer.curY), Math.abs(dx), Math.abs(dy));
-          ctx.strokeRect(Math.min(sx, pointer.curX), Math.min(sy, pointer.curY), Math.abs(dx), Math.abs(dy));
-          ctx.restore();
-          return;
-        }
+        if (mode === 'label') return;  // drawPolygonDraft shows the corners
         const dragged = Math.hypot(dx, dy) > 15 * dpr;
         const color = mode === 'ziel' ? '#9be15d' : mode === 'person' ? '#ff6b8a' : '#25b879';
         ctx.save();
@@ -1306,6 +1356,11 @@
         $('poseModus').classList.toggle('aktiv', mode === 'pose');
         $('personModus').classList.toggle('aktiv', mode === 'person');
         $('raumModus').classList.toggle('aktiv', mode === 'label');
+        // every start and end of labelling begins with no corners
+        polygon = [];
+        labelHover = null;
+        $('raumEcken').hidden = mode !== 'label';
+        updatePolygonButtons();
         canvas.classList.toggle('zielen', !!mode);
         $('modusHilfe').textContent = mode === 'ziel'
           ? 'Auf die Karte tippen: Dorthin fährt er, auf einem Weg um Wände herum.'
@@ -1314,24 +1369,52 @@
             : mode === 'person'
               ? 'Auf die Karte tippen, wo die Person ist: Er fährt hin, sucht sie im Umkreis, spricht sie an und holt Hilfe, wenn sie nicht reagiert.'
               : mode === 'label'
-                ? 'Auf der Karte ein Rechteck über den Raum oder Flur ziehen.'
+                ? 'Die Ecken des Raums oder Flurs der Reihe nach antippen. Zum Schließen auf den ersten Punkt tippen oder „Fertig“. Ziehen verschiebt die Karte.'
                 : '';
+      }
+
+      function updatePolygonButtons() {
+        $('raumFertig').disabled = polygon.length < 3;
+        $('raumZurueck').disabled = polygon.length === 0;
+      }
+
+      // a tap while labelling: a new corner, or on the first corner the end
+      function labelTap(local) {
+        if (polygon.length >= 3) {
+          const [fx, fy] = worldToCanvas(polygon[0][0], polygon[0][1]);
+          if (Math.hypot(local.x - fx, local.y - fy) <= 14 * dpr) {
+            finishPolygon();
+            return;
+          }
+        }
+        polygon.push(canvasToWorld(local.x, local.y));
+        updatePolygonButtons();
+        draw();
+      }
+
+      async function finishPolygon() {
+        if (polygon.length < 3) {
+          message('Mindestens 3 Ecken antippen.', true);
+          return;
+        }
+        const body = {
+          name: $('raumName').value.trim(), art: $('raumArt').value,
+          punkte: polygon.map(([x, y]) => [Number(x.toFixed(3)), Number(y.toFixed(3))]),
+        };
+        try {
+          const b = await api('/api/mapping/beschriftungen', { method: 'POST', body: JSON.stringify(body) });
+          message(`„${b.name}“ eingetragen.`);
+          $('raumName').value = '';
+          setMode(null);
+          loadLabels();
+        } catch (error) {
+          // keep the corners: the user can fix the shape and try again
+          message(error.message, true);
+        }
       }
 
       async function mapTapped(start, end) {
         const [x, y] = canvasToWorld(start.x, start.y);
-        if (mode === 'label') {
-          const [x1, y1] = canvasToWorld(end.x, end.y);
-          const body = { name: $('raumName').value.trim(), art: $('raumArt').value, x0: x, y0: y, x1, y1 };
-          try {
-            const b = await api('/api/mapping/beschriftungen', { method: 'POST', body: JSON.stringify(body) });
-            message(`„${b.name}“ eingetragen.`);
-            $('raumName').value = '';
-            loadLabels();
-          } catch (error) { message(error.message, true); }
-          setMode(null);
-          return;
-        }
         const dx = end.x - start.x;
         const dy = end.y - start.y;
         // Dragged: direction from tap to release (image y points down).
@@ -1378,7 +1461,7 @@
           originX: view.x, originY: view.y,
           lokalX: local.x, lokalY: local.y, curX: local.x, curY: local.y,
         };
-        if (!mode) canvas.classList.add('dragging');
+        if (!mode || mode === 'label') canvas.classList.add('dragging');
       });
       canvas.addEventListener('pointermove', (event) => {
         if (touches.has(event.pointerId)) touches.set(event.pointerId, localPoint(event));
@@ -1393,11 +1476,17 @@
           draw();
           return;
         }
+        if (mode === 'label' && touches.size < 2) {
+          // the line from the last corner follows the mouse (or finger)
+          labelHover = localPoint(event);
+          if (!pointer) { draw(); return; }
+        }
         if (!pointer || pointer.id !== event.pointerId) return;
         const local = localPoint(event);
         pointer.curX = local.x;
         pointer.curY = local.y;
-        if (mode) { draw(); return; }  // aiming: show the arrow, do not pan
+        // aiming: show the arrow, do not pan; labelling pans so big rooms fit
+        if (mode && mode !== 'label') { draw(); return; }
         const moved = Math.hypot(event.clientX * dpr - pointer.x, event.clientY * dpr - pointer.y);
         if (moved < 6 * dpr) return;
         if (follow) setFollow(false);
@@ -1418,7 +1507,11 @@
             else openTapMenu(pointer.lokalX, pointer.lokalY);
           }
         }
-        if (pointer && mode && mapPayload && event && event.type === 'pointerup') {
+        if (pointer && mode === 'label' && mapPayload && event && event.type === 'pointerup') {
+          // a tap is a corner, a drag only moved the map
+          const moved = Math.hypot(event.clientX * dpr - pointer.x, event.clientY * dpr - pointer.y);
+          if (moved < 6 * dpr) labelTap({ x: pointer.lokalX, y: pointer.lokalY });
+        } else if (pointer && mode && mapPayload && event && event.type === 'pointerup') {
           const rect = canvas.getBoundingClientRect();
           mapTapped(
             { x: pointer.lokalX, y: pointer.lokalY },
@@ -1591,7 +1684,13 @@
           return;
         }
         setMode('label');
-        if (mode === 'label') message('Rechteck über den Raum oder Flur ziehen …');
+        if (mode === 'label') message('Ecken antippen …');
+      });
+      $('raumFertig').addEventListener('click', () => finishPolygon());
+      $('raumZurueck').addEventListener('click', () => {
+        polygon.pop();
+        updatePolygonButtons();
+        draw();
       });
       $('zielStop').addEventListener('click', async () => {
         try { setLocalization(await api('/api/mapping/ziel/stop', { method: 'POST' })); }

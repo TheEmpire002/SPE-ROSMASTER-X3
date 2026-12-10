@@ -118,7 +118,7 @@ New modules:
 | `mapping/panorama.py`          | All-round panorama: turns in steps (maneuver), shoots, stitches by measured heading onto a cylinder                 |
 | `mapping/coverage_scan.py`     | 3D scan: drives by itself to the spots that see the most walls still missing in 3D, until a share is reached      |
 | `mapping/room3d.py`            | 3D map: depth images as 5 cm blocks in the map frame at the confident pose (`<name>_3d.npz`), 3D view on `/map`; its low blocks are the furniture layer of the path planner |
-| `mapping/labels.py`            | Room and corridor names per stored map (`<name>_beschriftungen.json`): rectangles drawn on `/map`, used by the emergency report and the helper search |
+| `mapping/labels.py`            | Room and corridor names per stored map (`<name>_beschriftungen.json`): polygons tapped on `/map` (older labels: rectangles), used by the emergency report and the helper search |
 | `navigation/breadcrumbs.py`    | Trail of driven poses for planning along it and the way back                                                        |
 
 Data flow: lidar → `ScanOdometry` (always on) → `MapControl.tick_loop` at 4 Hz:

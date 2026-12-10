@@ -1405,8 +1405,8 @@ User interface: `GET /map`.
 | `GET /api/mapping/fotos/{karte}/{datei}`   | the photo as JPEG; 404 if unknown                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `POST /api/mapping/fotos`                  | take a photo now ("Foto hier"); returns the entry; 409 with reason without a map, with an uncertain pose or without a fresh camera image                                                                                                                                                                                                                                                                                                                    |
 | `DELETE /api/mapping/fotos/{id}`           | delete a photo; 404 if unknown                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `GET /api/mapping/beschriftungen` | room and corridor labels of the current map (new 10.12., see "Room and corridor labels"): `karte` (null without a stored map), `beschriftungen` (list of `id`, `name`, `art` `"raum"`/`"flur"`, `x0`, `y0`, `x1`, `y1` (m, map frame, `x0 <= x1`, `y0 <= y1`)), `stand` |
-| `POST /api/mapping/beschriftungen` | add a label, body `{"name": "3.18", "art": "raum", "x0": …, "y0": …, "x1": …, "y1": …}` (two opposite corners in any order); returns the entry; 409 without a stored map in which the pose is known, 400 with reason (empty or too long name, unknown `art`, side shorter than `MAP_LABEL_MIN_SIZE_M`, more than `MAP_LABEL_MAX`) |
+| `GET /api/mapping/beschriftungen` | room and corridor labels of the current map (new 10.12., see "Room and corridor labels"): `karte` (null without a stored map), `beschriftungen` (list of `id`, `name`, `art` `"raum"`/`"flur"`, `punkte` (polygon corners `[[x, y], …]`, m, map frame; older rectangle labels get their four corners), `x0`, `y0`, `x1`, `y1` (bounding box, `x0 <= x1`, `y0 <= y1`)), `stand` |
+| `POST /api/mapping/beschriftungen` | add a label, body `{"name": "3.18", "art": "raum", "punkte": [[x, y], …]}` (3 to `MAP_LABEL_POINTS_MAX` corners in order; a repeated first corner at the end is dropped) or as before `"x0": …, "y0": …, "x1": …, "y1": …` (two opposite corners of a rectangle); returns the entry; 409 without a stored map in which the pose is known, 400 with reason (empty or too long name, unknown `art`, rectangle side shorter than `MAP_LABEL_MIN_SIZE_M` or polygon area below its square, crossing edges, more than `MAP_LABEL_MAX`) |
 | `DELETE /api/mapping/beschriftungen/{id}` | delete a label, returns `{"geloescht": id}`; 404 if unknown |
 | `GET /api/mapping/raum3d` | 3D map of the current map (new 24.11., see "3D map"): `verfuegbar`, `aufnahme`, `karte`, `anzahl` (shown blocks), `bloecke_gesamt`, `mit_farbe` (blocks with a colour), `farbkamera`, `live` (pcs on the live stream), `roh` (`{aktiv, bilder}`), `voll`, `voxel_m`, `stand`, `text`, `fehler`, `bilder_pro_s` (images per second taken, raised during a 3D scan), `rechenzeit_ms` (computing time of the last image) |
 | `GET /api/mapping/raum3d/bloecke` | the shown blocks, binary, 16 bytes each, little-endian: int16 `ix, iy, iz, 0`, then uint8 `r, g, b, a` (`a` = 255 with colour, 0 without), then int8 `nx, ny, nz, n` (surface normal times 127, `n` = 127 with normal, 0 without; test branch `feat/3d-surfaces`, before 12 bytes without normal); index times `voxel_m` = lower corner of the block in the map frame, z = height above the floor |
@@ -1547,19 +1547,19 @@ is a small yellow arrow pointing where the camera looked; a click shows it.
 
 **Room and corridor labels (new 10.12.).** In the section „Räume und
 Flure“ on `/map` you type a name („3.18“, „Flur 3. OG“), pick Raum or Flur
-and drag a rectangle over the map. The labels belong to the stored map
+and tap the corners of the room on the map one after another (new 10.12., before: a dragged rectangle); tapping the first corner again or „Fertig“ closes the shape, „Punkt zurück“ removes the last corner, dragging moves the map. The labels belong to the stored map
 (main map or a loaded one) and lie beside it in
 `<name>_beschriftungen.json`; the live map of a mapping drive cannot be
 labelled. As with the photos, the file remembers the map's frame id: when
 the main map is replaced, the old file is set aside as
-`<name>_beschriftungen.json.<stamp>.alt`. Where rectangles overlap (a room
-inside a corridor), the smallest one counts. Used for: the healthbot's
+`<name>_beschriftungen.json.<stamp>.alt`. Where labels overlap (a room
+inside a corridor), the smallest area counts. Used for: the healthbot's
 emergency alert and Telegram report name the room at the person („NOTFALL
 in 3.18“), and the helper search drives to points in labelled corridors
 first. `GET /api/mapping/ortung` contains `beschriftungen`: `karte`,
 `anzahl`, `stand` (counter, changes with every new or deleted label), or
 null if labels are not set up. Limits: `MAP_LABEL_NAME_MAX` (40
-characters), `MAP_LABEL_MIN_SIZE_M` (0.5 m), `MAP_LABEL_MAX` (200 per map).
+characters), `MAP_LABEL_MIN_SIZE_M` (0.5 m), `MAP_LABEL_MAX` (200 per map), `MAP_LABEL_POINTS_MAX` (64 corners).
 
 **Panoramas (new 18.11.).** „🔄 Rundum-Panorama hier“ on `/map` (or `POST
 /api/mapping/panorama`): the robot turns on the spot in `PANORAMA_SHOTS`
