@@ -554,6 +554,7 @@ class LiveMapper:
             "aktiv": self.gate.state not in (ig.OFF, ig.PAUSED),
             "zustand": g["zustand"],
             "grund": g["grund"],
+            "wartet": g["wartet"],
             "bestaetigt": g["bestaetigt"],
             "von": g["von"],
             "name": self.name,

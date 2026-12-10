@@ -38,6 +38,9 @@ log = logging.getLogger(__name__)
 HARD = "hart"
 SOFT = "weich"
 MOTION = "bewegung"
+# room moves, wheels do not: skipped like soft, hard once it lasts LIVE_GATE_CARRY_HOLD_S
+CARRY = "getragen"
+_CARRY_TEXT = "bewegt sich ohne die Räder (getragen?)"
 
 # who paused, for the /map page
 _PAUSE_TEXT = {"nutzer": "von Hand pausiert", "slam": "während der Erstkartierung mit SLAM"}
@@ -103,8 +106,9 @@ def check(inp: GateInputs) -> list[tuple[str, str]]:
           and abs(inp.omega) <= config.LIVE_GATE_MAX_OMEGA):
         # the room moves, the wheels do not: carried or pushed -- earlier
         # than the lift detection, which needs several scans in a row. Not
-        # while turning: then the lidar odometry shows a little false travel
-        issues.append((HARD, "bewegt sich ohne die Räder (getragen?)"))
+        # while turning: then the lidar odometry shows a little false travel.
+        # one window alone is not proof, on the robot it fired while driving
+        issues.append((CARRY, _CARRY_TEXT))
     if not inp.odo_good or inp.odo_streak < config.LIVE_GATE_ODO_GOOD_N:
         # soft: the scan is written at the map match, not at the odometry
         # pose -- but a shaky odometry makes the prediction shaky
@@ -120,7 +124,7 @@ def check(inp: GateInputs) -> list[tuple[str, str]]:
         issues.append((SOFT, "Aufnahme liegt ungenau auf der Karte"))
     if inp.known < config.LIVE_GATE_MIN_KNOWN or inp.known_share < config.LIVE_GATE_MIN_KNOWN_SHARE:
         issues.append((SOFT, "zu wenig bekannte Karte im Blick"))
-    if inp.constraint < config.LIVE_GATE_MIN_CONSTRAINT:
+    if inp.constraint < config.LIVE_GATE_MIN_CONSTRAINT and moving(inp):
         issues.append((SOFT, "Gang ohne Querwände"))
     jump_hard = (inp.jump_m > 2 * config.LIVE_GATE_MAX_JUMP_M
                  or inp.turn_deg > 2 * config.LIVE_GATE_MAX_JUMP_DEG)
@@ -137,6 +141,12 @@ def check(inp: GateInputs) -> list[tuple[str, str]]:
     if inp.speed > config.LIVE_GATE_MAX_SPEED:
         issues.append((MOTION, "fährt zu schnell"))
     return issues
+
+
+def moving(inp: GateInputs) -> bool:
+    """Whether the robot moves at all: standing still, a pose cannot slide along a corridor."""
+    speed = max(inp.speed, inp.carry_speed or 0.0)
+    return speed > config.LIVE_GATE_STILL_SPEED or abs(inp.omega) > config.LIVE_GATE_STILL_OMEGA
 
 
 def _relative(a, b):
@@ -164,6 +174,9 @@ class IntegrateGate:
         self._confirm_since: float | None = None
         self._soft_since: float | None = None
         self._degenerate_since: float | None = None
+        self._carry_since: float | None = None
+        # while frozen: what keeps it from confirming (reason stays the freeze cause)
+        self.waiting: str | None = None
         self._hold_until = 0.0
         self._map_gen: int | None = None
         self._paused_by: set[str] = set()
@@ -212,9 +225,13 @@ class IntegrateGate:
     def freeze(self, reason: str) -> None:
         if self.state in (PAUSED, OFF):
             return
-        if self.state != FROZEN:
-            self.frozen += 1
-            log.info("Map frozen: %s", reason)
+        if self.state == FROZEN:
+            # already frozen: the first cause stays, the new one is what blocks the thaw
+            self._reset()
+            self.waiting = reason
+            return
+        self.frozen += 1
+        log.info("Map frozen: %s", reason)
         self.state = FROZEN
         self.reason = reason
         self._reset()
@@ -224,6 +241,8 @@ class IntegrateGate:
         self._confirm_since = None
         self._soft_since = None
         self._degenerate_since = None
+        self._carry_since = None
+        self.waiting = None
         self._window.clear()
 
     # --- one step ------------------------------------------------------------
@@ -241,12 +260,23 @@ class IntegrateGate:
         elif inp.now < self._hold_until:
             issues.append((HARD, "Lidar war kurz weg"))
 
-        if inp.kind == "track" and inp.constraint < config.LIVE_GATE_MIN_CONSTRAINT:
+        if inp.kind == "track" and inp.constraint < config.LIVE_GATE_MIN_CONSTRAINT and moving(inp):
             self._degenerate_since = self._degenerate_since or inp.now
             if inp.now - self._degenerate_since > config.LIVE_GATE_DEGENERATE_S:
                 issues.append((HARD, "Gang ohne Querwände -- Lage nicht eindeutig"))
         else:
             self._degenerate_since = None
+
+        if any(k == CARRY for k, _ in issues):
+            self._carry_since = self._carry_since or inp.now
+            carried = inp.now - self._carry_since > config.LIVE_GATE_CARRY_HOLD_S
+            if carried and self.state not in (FROZEN, START):
+                log.info("Carry check: wheels %.2f m/s, lidar %.2f m/s, turn %.2f rad/s for %.1f s",
+                         inp.wheel_speed or 0.0, inp.carry_speed or inp.speed, inp.omega,
+                         inp.now - self._carry_since)
+            issues = [(HARD if carried else SOFT, r) if k == CARRY else (k, r) for k, r in issues]
+        else:
+            self._carry_since = None
 
         if not any(k == HARD for k, _ in issues) and inp.accepted and inp.kind == "track":
             inconsistent = self._consistent(inp)
@@ -269,9 +299,14 @@ class IntegrateGate:
                 return False
             # while confirming it simply does not count; only a freeze
             # starts the count again
-            self.reason = soft[0]
+            if self.state == FROZEN:
+                # keep the freeze cause visible, the soft reason is only what blocks the thaw
+                self.waiting = soft[0]
+            else:
+                self.reason = soft[0]
             return False
         self._soft_since = None
+        self.waiting = None
         if motion:
             # a skipped scan, no reason to doubt the pose
             self.reason = motion[0]
@@ -337,6 +372,7 @@ class IntegrateGate:
         return {
             "zustand": self.state,
             "grund": self.reason,
+            "wartet": self.waiting if self.state == FROZEN else None,
             "bestaetigt": self._k if self.state == CONFIRMING else None,
             "von": config.LIVE_GATE_CONFIRM_N,
             "durchgelassen": self.passed,

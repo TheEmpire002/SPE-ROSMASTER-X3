@@ -181,7 +181,7 @@
             <label>Dauerkartierung</label>
             <div class="ortung idle" id="liveText">Dauerkartierung: keine Angaben.</div>
             <div class="button-row" style="margin-top:9px">
-              <button id="livePause" type="button" disabled>❚❚ Pausieren</button>
+              <button id="livePause" type="button" disabled>▶ Weiter mappen</button>
               <button id="neueKarte" class="stop" type="button" disabled>Neue Karte beginnen</button>
             </div>
             <div style="margin-top:9px">
@@ -1153,10 +1153,12 @@
           text = `Bestätigt die Lage ${k.bestaetigt}/${k.von} -- danach trägt er wieder ein`;
           state = 'ortung unsicher';
         } else if (k.zustand === 'eingefroren') {
-          text = `Eingefroren: ${k.grund || 'Lage unsicher'} -- die Karte bleibt unverändert`;
+          text = `Eingefroren: ${k.grund || 'Lage unsicher'}${k.wartet ? ' · wartet: ' + k.wartet : ''} -- die Karte bleibt unverändert`;
           state = 'ortung unsicher';
         } else if (k.zustand === 'pausiert') {
-          text = `Pausiert${k.grund ? ': ' + k.grund : ''} -- die Karte bleibt unverändert`;
+          text = userPaused
+            ? 'Weiter mappen ist aus -- er kennt seine Lage, die Karte bleibt unverändert'
+            : `Pausiert${k.grund ? ': ' + k.grund : ''} -- die Karte bleibt unverändert`;
           state = 'ortung idle';
         } else if (k.zustand === 'start') {
           text = k.grund || 'Neue Karte: bitte kurz stillhalten, dann beginnt sie hier';
@@ -1172,7 +1174,7 @@
         }
         field.textContent = text;
         field.className = state;
-        $('livePause').textContent = userPaused ? '▶ Fortsetzen' : '❚❚ Pausieren';
+        $('livePause').textContent = userPaused ? '▶ Weiter mappen' : '❚❚ Weiter mappen aus';
         $('livePause').dataset.paused = userPaused ? '1' : '';
         // over the map only what matters while driving
         if (k.zustand === 'eingefroren' || k.zustand === 'bestaetigt') {

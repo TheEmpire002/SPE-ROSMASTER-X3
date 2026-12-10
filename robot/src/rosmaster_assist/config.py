@@ -491,6 +491,9 @@ MAP_LOG_LINES = 15
 LIVE_MAP_ENABLED = True
 # lidar odometry runs permanently, not only while a map is loaded
 LIVE_LOCALIZATION_ALWAYS = True
+# after a server start the map is not extended until "Weiter mappen" is
+# switched on (/map); the pose is tracked anyway, so goal drives still work
+LIVE_MAP_START_PAUSED = True
 # name of the main map in the map folder
 LIVE_MAP_NAME = "hauptkarte"
 LIVE_MAP_RESOLUTION_M = 0.05
@@ -562,7 +565,10 @@ LIVE_GATE_HARD_SHARE = 0.50
 # gives half a cell to a cell (2.5-5 cm) without any lidar noise
 LIVE_GATE_MAX_RESIDUAL_M = 0.08
 # overlap with established map: absolute points and share of the scan
-LIVE_GATE_MIN_KNOWN = 70
+# the a1 on the robot gives only ~70-110 points per revolution (dec 2026), so
+# 70 known points meant ~70 % of the scan on known map: driving into new
+# space froze the map, and a frozen map cannot grow out of it again
+LIVE_GATE_MIN_KNOWN = 35
 LIVE_GATE_MIN_KNOWN_SHARE = 0.35
 # corridor check: weakest direction of the match (0 = unconstrained, 0.5 = ideal)
 LIVE_GATE_MIN_CONSTRAINT = 0.10
@@ -595,6 +601,13 @@ LIVE_GATE_CARRY_WHEEL_SHARE = 0.25
 # both speeds over this window (s): from one scan to the next the a1's
 # matching jitter of 1-2 cm already looks like 0.1 m/s at standstill
 LIVE_GATE_CARRY_WINDOW_S = 0.4
+# a carry mismatch only freezes once it lasts this long (s); shorter ones skip
+# the scan -- single windows fired while driving normally on the robot
+LIVE_GATE_CARRY_HOLD_S = 1.0
+# below these the robot stands still (m/s, rad/s): the corridor check is off,
+# a pose cannot slide along a corridor without moving
+LIVE_GATE_STILL_SPEED = 0.03
+LIVE_GATE_STILL_OMEGA = 0.05
 # lidar odometry healthy: this many good icp matches in a row
 LIVE_GATE_ODO_GOOD_N = 3
 LIVE_GATE_MAX_AGE_S = 0.4

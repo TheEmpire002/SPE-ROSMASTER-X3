@@ -1737,6 +1737,7 @@ außerhalb der bekannten Karte" otherwise).
   "aktiv": true,
   "zustand": "bestaetigt",
   "grund": "Lage nach der Suche noch nicht bestätigt",
+  "wartet": null,
   "bestaetigt": 4,
   "von": 10,
   "name": "hauptkarte",
@@ -1753,8 +1754,14 @@ außerhalb der bekannten Karte" otherwise).
 }
 ```
 
-`bestaetigt`/`von`: confirmation progress. `pausiert_von`: who paused
-(`"nutzer"`, `"slam"`). `zu_gross`: the map reached `LIVE_MAP_MAX_SIZE_M` and
+`bestaetigt`/`von`: confirmation progress. `wartet` (new 10.12.): only while
+`eingefroren`, what currently keeps the map from confirming again; `grund`
+stays the cause of the freeze. `pausiert_von`: who paused
+(`"nutzer"`, `"slam"`). **Off after a server start (new 10.12.):** with a
+loaded main map the server starts with `pausiert_von: ["nutzer"]`
+(`LIVE_MAP_START_PAUSED`); the pose is tracked anyway. `POST
+/api/mapping/live {"aktiv": true}` (on `/map`: „Weiter mappen“), „Neue Karte“
+and the mapping drive switch it on. `zu_gross`: the map reached `LIVE_MAP_MAX_SIZE_M` and
 does not grow further. `ms`: measured time per scan / per snapshot.
 `slam_karte`: SLAM has stopped and its map is still loaded -- adopt or
 discard it. SLAM stays optional as a first mapping with loop closure (large

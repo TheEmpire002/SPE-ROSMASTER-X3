@@ -458,6 +458,8 @@ class MapControl:
         except Exception:
             log.exception("Main map could not be backed up before starting a new one")
             return "Sicherung der alten Karte fehlgeschlagen -- neue Karte nicht begonnen"
+        # a new map is only founded and grown while mapping is on
+        self._mapper.resume("nutzer")
         self._mapper.start_empty()
         self._localization.unload()
         self.crumbs.clear()
@@ -725,6 +727,11 @@ class MapControl:
             return
         self._take_saved(name, saved)
         log.info("Always-on mapping: main map '%s' loaded", name)
+        if config.LIVE_MAP_START_PAUSED:
+            # only localize until the user switches "weiter mappen" on; without
+            # any map it has to found one, so this only applies to a loaded map
+            self._mapper.pause("nutzer")
+            log.info("Always-on mapping: not extending the map until switched on (/map)")
 
     def _take_saved(self, name: str, saved: dict) -> None:
         if "lo" in saved:

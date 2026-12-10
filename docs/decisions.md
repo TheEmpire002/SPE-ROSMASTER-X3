@@ -750,6 +750,29 @@ Other options were not chosen:
 **Re-evaluate when:** the map often stays frozen in normal rooms (then loop
 closure or a looser gate), or the CPU load causes dropouts.
 
+**Update 10.12.2026 (that happened: a looser gate).** On the robot the map
+froze 117 times in one session, also with a confident pose (100 % hits, 2 mm
+residual). Measured causes and changes:
+- *Carry check:* 56 of 76 freezes were „getragen?“ while driving normally
+  (often right after re-finding the pose or a board dropout). One 0.4 s window
+  no longer freezes; the mismatch has to last `LIVE_GATE_CARRY_HOLD_S` (1 s),
+  shorter ones only skip the scan. A real carry still freezes within a
+  second, and the lift detection is unchanged.
+- *Corridor check:* the lidar samples by angle, so near walls dominated the
+  wall normals and a normal room scored 0.04–0.08 (limit 0.10). Normals are
+  now weighted by range (same scan: 0.20), and the check is off while the
+  robot stands still (a pose cannot slide without moving).
+- *Overlap:* the A1 delivered only ~70–110 points per revolution, so
+  `LIVE_GATE_MIN_KNOWN` = 70 meant ~70 % of the scan on known map; driving
+  into new space froze the map, and a frozen map cannot grow out of it.
+  Lowered to 35 (the share criteria still apply).
+- *Display:* a freeze keeps its cause as `grund`; what blocks the thaw is the
+  new field `wartet`. Before, the soft reason overwrote the cause, so the page
+  said „Gang ohne Querwände“ for freezes that had other causes.
+- *Off by default:* `LIVE_MAP_START_PAUSED`: after a server start the loaded
+  main map is only used for localization until „Weiter mappen“ is switched
+  on. Users extend the map deliberately instead of on every drive.
+
 ## E15 — Test results on a separate git branch `testdaten`
 
 **Date:** 2026-11-05

@@ -96,7 +96,7 @@ soft_cases = {
     "too few points": dict(kind="skip", accepted=False),
     "few hits": dict(share=0.6),
     "residual": dict(residual=0.12),
-    "little overlap": dict(known=40),
+    "little overlap": dict(known=20),
     "little overlap share": dict(known_share=0.2),
     "corridor": dict(constraint=0.05),
     "small jump": dict(jump_m=0.1),
@@ -116,8 +116,17 @@ d = Drive()
 gate = integrating_gate()
 gate.update(d.step(wheel_speed=0.2))
 passed = gate.update(d.step(wheel_speed=0.0))
-check("carried (the room moves, the wheels do not) freezes at once",
-      not passed and gate.state == ig.FROZEN, gate.reason)
+check("carried for one window: the scan is skipped, the map does not freeze yet",
+      not passed and gate.state == ig.INTEGRATING, gate.reason)
+passed = gate.update(d.step(wheel_speed=0.2))
+check("... and the next normal scan passes again", passed and gate.state == ig.INTEGRATING, gate.reason)
+
+d = Drive()
+gate = integrating_gate()
+for _ in range(int(config.LIVE_GATE_CARRY_HOLD_S / 0.25) + 2):
+    passed = gate.update(d.step(wheel_speed=0.0))
+check("carried for longer than LIVE_GATE_CARRY_HOLD_S freezes",
+      not passed and gate.state == ig.FROZEN and "getragen" in (gate.reason or ""), gate.reason)
 
 d = Drive()
 gate = integrating_gate()
@@ -151,6 +160,23 @@ gate = integrating_gate()
 for _ in range(int(config.LIVE_GATE_DEGENERATE_S / 0.25) + 3):
     gate.update(d.step(constraint=0.05))
 check("a corridor for longer than LIVE_GATE_DEGENERATE_S freezes", gate.state == ig.FROZEN, gate.reason)
+
+d = Drive()
+gate = integrating_gate()
+for _ in range(int(config.LIVE_GATE_DEGENERATE_S / 0.25) + 3):
+    gate.update(d.step(constraint=0.05, speed=0.0, carry_speed=0.0, omega=0.0))
+check("... but not while standing still (the pose cannot slide)",
+      gate.state == ig.INTEGRATING, gate.reason)
+
+d = Drive()
+gate = integrating_gate()
+gate.update(d.step(lifted=True))
+first = gate.reason
+for _ in range(int(config.LIVE_GATE_SOFT_MAX_S / 0.25) + 3):
+    gate.update(d.step(constraint=0.05))
+check("frozen: the first cause stays the reason, the blocker shows as 'wartet'",
+      gate.state == ig.FROZEN and gate.reason == first and gate.status()["wartet"] is not None,
+      f"{gate.reason} / {gate.status()['wartet']}")
 
 # --- confirming -----------------------------------------------------------------------
 

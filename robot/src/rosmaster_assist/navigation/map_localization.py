@@ -228,7 +228,12 @@ def constraint(occ_map, points, pose) -> float:
     # normal = across the line
     along = 0.5 * np.arctan2(2 * sxy[usable], (sxx - syy)[usable])
     gx, gy = -np.sin(along), np.cos(along)
-    h = np.array([[np.sum(gx * gx), np.sum(gx * gy)], [np.sum(gx * gy), np.sum(gy * gy)]])
+    # weight by range: the lidar samples by angle, so a near wall gets many
+    # points and a far cross wall few; unweighted, a normal room looked like a
+    # corridor on the robot (0.08 instead of 0.2)
+    w = np.clip(np.hypot(p[usable, 0], p[usable, 1]), 0.3, config.LIDAR_MAX_M)
+    h = np.array([[np.sum(w * gx * gx), np.sum(w * gx * gy)],
+                  [np.sum(w * gx * gy), np.sum(w * gy * gy)]])
     trace = float(np.trace(h))
     if trace <= 0.0:
         return 0.0
