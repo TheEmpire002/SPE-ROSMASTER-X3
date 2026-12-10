@@ -124,6 +124,8 @@ class Healthbot:
         self._checks = am.empty()
         self._verdict: dict | None = None
         self._target: dict | None = None
+        # frame of the whole check: "karte" drives and searches by map, "odom" by dead reckoning
+        self._frame = "odom"
         self._alarm = False
         # remembers whether the running music is ours: the stop should end
         # the alarm, not music the user picked
@@ -220,7 +222,7 @@ class Healthbot:
             "aktiv": self.active,
             "zustand": self._state,
             "schritt": self._step,
-            "ziel": [self._target["x"], self._target["y"]] if by_map else None,
+            "ziel": [self._target["x"], self._target["y"]] if by_map and self._target is not None else None,
             "radius_m": config.HEALTH_AREA_RADIUS_M,
             "fahrt": self._homing.state() if by_map and self.active else None,
             "opfer": helper.get("opfer"),
@@ -334,6 +336,10 @@ class Healthbot:
             "x": round(float(x), 2), "y": round(float(y), 2), "quelle": source,
             "rahmen": "karte" if by_map else "odom",
         }
+        # a check here (no point) runs by map too while the pose in the map is
+        # known: robot test 10.12. searched for a helper only at its start place
+        here_by_map = x is None and getattr(self._homing, "map_ready", False)
+        self._frame = "karte" if by_map or here_by_map else "odom"
         self._origin = self._frame_pose()
         self._end_loss()
         self._paused_s = 0.0
@@ -810,7 +816,7 @@ class Healthbot:
             return None
 
     def _by_map(self) -> bool:
-        return self._target is not None and self._target["rahmen"] == "karte"
+        return self._frame == "karte"
 
     def _frame_pose(self) -> tuple[float, float, float] | None:
         """Pose (x, y, radians) in the frame of the target."""
@@ -829,7 +835,8 @@ class Healthbot:
         approach watch keeps the lidar check, so it does not stop for someone
         lying elsewhere in the room.
         """
-        if not self._by_map():
+        if not self._by_map() or self._target is None:
+            # no reported point (check here): every person counts
             return True
         pose = self._frame_pose()
         if pose is None:

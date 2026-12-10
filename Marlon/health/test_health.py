@@ -1161,6 +1161,27 @@ async def until_done_watching(a: Setup, timeout_s: float = 60.0) -> dict:
     return seen
 
 
+async def case_check_here_by_map() -> None:
+    print("Check here (no point) with a known map pose: runs by map (robot test 10.12.)")
+    a = Setup("liegend", by_map=True)
+    check("starts without a point", a.hb.start() is None)
+    check("... and runs by map, so the helper search uses the map", a.hb._by_map(), a.hb._frame)
+    check("... from a start place in the map frame", a.hb._origin is not None, str(a.hb._origin))
+    check("... and every person counts (no reported area)", a.hb._in_area({"winkel": 90.0, "haltung": "liegt"}))
+    a.hb.cancel("test")
+    await asyncio.sleep(0)
+    b = Setup("liegend", by_map=False)
+    check("map homing without a pose: starts", b.hb.start() is None)
+    check("... and runs by odometry", not b.hb._by_map(), b.hb._frame)
+    b.hb.cancel("test")
+    await asyncio.sleep(0)
+    c = Setup("liegend", by_map=True)
+    check("a point in the odometry frame stays odometry",
+          c.hb.start(1.0, 0.0, "eingabe", frame="odom") is None and not c.hb._by_map(), c.hb._frame)
+    c.hb.cancel("test")
+    await asyncio.sleep(0)
+
+
 async def case_map_frame() -> None:
     print("Point on the map: drives by map, faces the person, aims at the legs")
     a = Setup("liegend", by_map=True)
@@ -1313,6 +1334,7 @@ def test_helper_stops_away() -> None:
     victim = (1.0, 0.0)
     a = Setup("liegend", by_map=True)
     a.hb._target = {"x": victim[0], "y": victim[1], "rahmen": "karte"}
+    a.hb._frame = "karte"
     a.homing.occ_map = WideMap()
     stops = a.hb._helper_stops(victim)
     check("map: search points", bool(stops) and None not in stops, str(stops))
@@ -2047,6 +2069,7 @@ async def run_all() -> None:
     await case_failing_on_finished()
     await case_map_refused()
     await case_map_frame()
+    await case_check_here_by_map()
     await case_map_outside_area()
     await case_lying_preferred()
     await case_hidden()
