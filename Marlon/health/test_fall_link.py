@@ -12,7 +12,9 @@ Cases:
   refused check is tried again while the alarm stays latched and then drives;
 * an alarm already latched at the first poll or before arming is ignored;
 * detector unreachable: reported, polled again, nothing raised;
-* simulation (--mock without url): quiet values, the test fall triggers.
+* simulation (--mock without url): quiet values, the test fall triggers;
+* every new alarm is marked for the chart (also with the watch off), an old
+  latched one is not.
 """
 
 import asyncio
@@ -110,6 +112,9 @@ async def main():
         check("alarm: emergency alert with the room",
               alerts and alerts[-1]["level"] == "emergency" and "Küche" in alerts[-1]["text"], str(alerts))
         check("alarm: event kept", link.events[0]["reaktion"] == "Healthbot fährt hin")
+        marks = link.status()["alarm_marken"]
+        check("chart: one mark for the alarm, none for the old one",
+              len(marks) == 1 and marks[0][1] == 0.91 and marks[0][2] is False and marks[0][0] <= 0, str(marks))
         check("brief: alarm and room", link.brief()["alarm"] and link.brief()["raum"] == "Küche")
 
         # alarm while the watch is off
@@ -117,6 +122,7 @@ async def main():
         det.alert = {"id": 3, "confidence": 0.7}
         await link.poll()
         check("watch off: no drive, warning", len(started) == 1 and alerts[-1]["level"] == "warning")
+        check("chart: alarm marked with the watch off", len(link.status()["alarm_marken"]) == 2)
 
         # a check that refuses
         link2, started2, alerts2 = make(tmp, det, check_result="Keine Karte geladen")
@@ -184,6 +190,8 @@ async def main():
         check("simulation: test fall accepted", await link.test_alert() is None)
         await link.poll()
         check("simulation: test fall drives to the room", started == [(1.0, 1.0)], str(started))
+        marks = link.status()["alarm_marken"]
+        check("simulation: test fall marked as test", len(marks) == 1 and marks[0][2] is True, str(marks))
         await link.poll()
         check("simulation: acknowledged, alarm gone", not link.brief()["alarm"])
 

@@ -32,7 +32,7 @@
         <p class="tagline">Ein Helferroboter, der <strong>hinschaut</strong>, <strong>nachfragt</strong> und <strong>Hilfe holt</strong>.</p>
         <div class="chips">
           <span class="chip">Raspberry Pi 5</span><span class="chip">360° Lidar</span>
-          <span class="chip">Tiefenkamera</span><span class="chip">KI an Bord</span><span class="chip">Sprache offline</span>
+          <span class="chip">Tiefenkamera</span><span class="chip">KI an Bord</span><span class="chip">Hört und spricht</span>
         </div>
         <div class="live-line" id="title-live">Verbinde mit Robi …</div>
       </div>
@@ -45,16 +45,14 @@
         <div class="copy">
           <div class="kicker">01 · Hardware</div>
           <h2 class="split-words">Klein, aber voll ausgestattet</h2>
-          <p class="lead">Fahrwerk und Board von Yahboom, alles darüber haben wir selbst gebaut und programmiert.</p>
+          <p class="lead">Fahrwerk, Lidar, Tiefenkamera und Board kommen von Yahboom. Das haben wir dazugebaut:</p>
           <ul class="parts">
-            <li data-step data-anchor="lidar"><b>RPLIDAR A1</b><span>360°-Laserscanner: 1080 Abstände, 7,5-mal pro Sekunde</span></li>
-            <li data-step data-anchor="depth"><b>Orbbec Astra</b><span>Tiefenkamera: Abstand für jeden Bildpunkt</span></li>
-            <li data-step data-anchor="camera"><b>Logitech C270 auf Servo</b><span>Personenkamera, neigt sich selbst nach (−30° bis +60°)</span></li>
-            <li data-step data-anchor="pi"><b>Raspberry Pi 5 + Hailo-10H</b><span>16 GB RAM, KI-Beschleuniger mit 40 TOPS</span></li>
-            <li data-step data-anchor="wheel"><b>Mecanum-Räder</b><span>vorwärts, seitwärts, auf der Stelle drehen</span></li>
-            <li data-step data-anchor="speaker"><b>Lautsprecher &amp; Mikrofon</b><span>spricht und versteht — komplett offline</span></li>
-            <li data-step data-anchor="battery"><b>Akku 12 V</b><span id="hw-akku">Spannung wird überwacht</span></li>
+            <li data-step data-anchor="camera" data-effect="tilt"><b>Kamera mit Neige-Motor</b><span>3D-gedruckte Halterung mit Servo: die Logitech C270 neigt sich hoch und runter (−30° bis +60°) und behält die Person im Bild</span></li>
+            <li data-step data-anchor="mic" data-effect="mic"><b>Mikrofon</b><span>hört auf Sprachbefehle wie „Robi, komm her“</span></li>
+            <li data-step data-anchor="speaker" data-effect="speaker"><b>Lautsprecher</b><span>Robi spricht: Antworten, Hinweise, Hilferufe</span></li>
+            <li data-step data-anchor="pi"><b>Hailo-10H</b><span>KI-Beschleuniger auf dem Pi 5: erkennt Personen, Gesten und Objekte live</span></li>
           </ul>
+          <p class="base-note">Von Yahboom: Mecanum-Fahrwerk, RPLIDAR A1, Orbbec-Tiefenkamera, Raspberry Pi 5, Akku</p>
         </div>
         <div class="visual">
           <canvas class="fill" id="c-hardware"></canvas>
@@ -102,7 +100,7 @@
       <div class="facts" data-step>
         <div class="fact"><b data-count="0.5" data-decimals="1">0,5</b><i>s</i><span>ohne Befehl → Robi hält an</span></div>
         <div class="fact"><b data-count="281">281</b><span>Commits in vier Wochen</span></div>
-        <div class="fact"><b>Offline</b><span>KI, Sprache und Karte laufen ohne Internet</span></div>
+        <div class="fact"><b>Offline</b><span>KI, Spracherkennung und Karte laufen ohne Internet</span></div>
       </div>
     </section>
 
@@ -232,7 +230,11 @@
           <div class="tabs" id="ki-tabs">
             <button class="tab on" data-src="/objekte/stream">Objekte</button>
             <button class="tab" data-src="/tiefe/ueberlagert/stream">Tiefenbild</button>
-            <button class="tab" data-src="/camera/personen/stream">Personenkamera</button>
+            <button class="tab" data-src="/camera/personen/stream" data-track>Personen-Tracking</button>
+          </div>
+          <div class="demo ki-track-demo" id="ki-track-demo" hidden>
+            <button class="act" data-cmd='{"type":"interaction_start"}'>Tracking an</button>
+            <span class="hint" id="ki-track-hint">Jede Person bekommt eine Nummer, Robi verfolgt sie von Bild zu Bild</span>
           </div>
           <div class="objects" id="ki-objects"></div>
           <div class="stats">
@@ -241,7 +243,7 @@
           </div>
         </div>
         <div class="visual">
-          <div class="frame"><img id="ki-img" alt="Kamerabild"><div class="scanline"></div><div class="frame-empty" id="ki-empty" hidden>Kein Kamerabild</div></div>
+          <div class="frame"><img id="ki-img" alt="Kamerabild"><canvas id="ki-track"></canvas><div class="scanline"></div><div class="frame-empty" id="ki-empty" hidden>Kein Kamerabild</div></div>
         </div>
       </div>
     </section>
@@ -256,7 +258,6 @@
           <div class="gestures" id="gestures">
             <div class="gesture" data-mode="folgen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l10-22"/></svg><b>Arm hoch</b><span>folgt dir</span></div>
             <div class="gesture" data-mode="bereit"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14-14M30 26l14-14"/></svg><b>Beide Hände hoch</b><span>Stopp</span></div>
-            <div class="gesture" data-mode="herkommen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l16 4l-2-12"/></svg><b>Winken</b><span>kommt her</span></div>
             <div class="gesture" data-mode="weggehen"><svg viewBox="0 0 60 80"><circle cx="30" cy="12" r="7"/><path d="M30 19v30M30 49l-10 25M30 49l10 25M30 26l-14 14M30 26l22 6"/><path class="swipe" d="M44 22h12M50 18l6 4l-6 4"/></svg><b>Wischen</b><span>weicht zurück</span></div>
           </div>
           <div class="demo">
@@ -278,13 +279,14 @@
         <div class="copy">
           <div class="kicker">09 · Sprache</div>
           <h2 class="split-words">Hört zu und antwortet</h2>
-          <p class="lead">Spracherkennung (Vosk) und Sprachausgabe (Piper) laufen offline auf dem Pi. Mit dem Weckwort <strong>„Robi“</strong> nimmt er Befehle an, „Stopp“ geht immer.</p>
+          <p class="lead">Die Spracherkennung (Vosk) läuft offline auf dem Pi, die Stimme kommt aus der Cloud und wird auf dem Roboter gespeichert. Mit dem Weckwort <strong>„Robi“</strong> nimmt er Befehle an, „Stopp“ geht immer.</p>
           <div class="phrases">
-            <span>„Robi, folge mir“</span><span>„Robi, komm her“</span><span>„Robi, fahr nach Hause“</span><span>„Stopp!“</span>
+            <span>„Robi, folge mir“</span><span>„Robi, komm her“</span><span>„Robi, fahr einen Meter nach vorne“</span><span>„Stopp!“</span>
           </div>
           <div class="demo">
             <button class="act" data-say="Hallo zusammen! Ich bin Robi, euer Helferroboter. Schön, dass ihr da seid.">Begrüßung</button>
-            <button class="act" data-say="Warum werden Roboter nie müde? Weil sie immer gut aufgeladen sind.">Witz</button>
+            <button class="act" data-say="Mein Lieblingssport? Seitwärts einparken. Mit Mecanum-Rädern bin ich darin unschlagbar.">Witz</button>
+            <button class="act" data-cmd='{"type":"speech","text":"Robi, fahr einen Meter nach vorne"}' title="Geht denselben Weg wie ein gesprochener Befehl">▶ „Robi, fahr einen Meter nach vorne“</button>
           </div>
           <form class="say-form" id="say-form">
             <input id="say-text" maxlength="300" placeholder="Robi etwas sagen lassen …" autocomplete="off">
@@ -294,6 +296,17 @@
         <div class="visual voice-visual">
           <div class="mic" id="mic"><canvas id="mic-wave"></canvas><div class="mic-core">
             <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M8 21h8"/></svg></div></div>
+          <div class="mic-feed">
+            <div class="feed-head"><small>Mikrofon live</small><span id="mf-state">verbindet …</span></div>
+            <canvas id="mf-wave"></canvas>
+            <div class="feed-partial" id="mf-partial"></div>
+            <div class="mic-issues">
+              <span class="issue live" id="mi-motor"><b>Motoren</b>brummen direkt ins Mikrofon</span>
+              <span class="issue live" id="mi-deaf"><b>Robi spricht</b>dann ist das Mikrofon taub</span>
+              <span class="issue"><b>Abstand</b>jeder Meter macht die Stimme leiser</span>
+              <span class="issue"><b>Hall</b>Echo von den Wänden verwischt Wörter</span>
+            </div>
+          </div>
           <div class="bubble heard"><small>Robi hat gehört</small><div id="vo-heard">…</div><div class="cmd-chip" id="vo-cmd" hidden></div></div>
           <div class="bubble said"><small>Robi sagt</small><div id="vo-said">…</div></div>
         </div>
@@ -310,7 +323,6 @@
           <div class="fd-room"><small>Überwachter Raum</small><b id="fd-room">nicht festgelegt</b></div>
           <div class="demo">
             <button class="act" id="fd-arm">Sturz-Wache an</button>
-            <button class="act ghost" id="fd-test">Test-Sturz auslösen</button>
           </div>
           <div class="status-line" id="fd-status">Verbinde mit der Sturzerkennung …</div>
           <details class="fd-setup" id="fd-setup">
@@ -346,7 +358,7 @@
         <div class="copy">
           <div class="kicker">11 · Healthbot</div>
           <h2 class="split-words">Hilft, wenn jemand Hilfe braucht</h2>
-          <p class="lead">Liegt jemand am Boden? Robi fährt hin, schaut genau hin, spricht die Person an und holt Hilfe, wenn keine Reaktion kommt.</p>
+          <p class="lead">Liegt jemand am Boden? Robi fährt hin, schaut genau hin, spricht die Person an und holt Hilfe, wenn keine Reaktion kommt. Die Tiefenkamera misst den Abstand: Robi bleibt etwa einen Meter entfernt, die Kamera behält das Gesicht im Blick.</p>
           <p class="fine">Prototyp, kein Medizinprodukt. Robi trifft keine medizinischen Entscheidungen, er alarmiert immer einen Menschen.</p>
           <div class="demo">
             <button class="act" id="hb-start">Check hier starten</button>
@@ -368,7 +380,7 @@
             <div class="verdict" id="hb-verdict" hidden></div>
           </div>
           <ol class="stepper" id="hb-steps">
-            <li data-state="anfahrt"><b>Anfahrt</b><span>fährt zur Person</span></li>
+            <li data-state="anfahrt"><b>Anfahrt</b><span>fährt bis auf etwa 1 m heran</span></li>
             <li data-state="gesamtbild"><b>Hinschauen</b><span>liegt sie? bewegt sie sich?</span></li>
             <li data-state="ansprechen"><b>Ansprechen</b><span>„Hallo, hören Sie mich?“</span></li>
             <li data-state="nachfrage"><b>Nachfragen</b><span>wartet auf eine Antwort</span></li>
@@ -386,7 +398,16 @@
         <div class="copy">
           <div class="kicker">12 · Benachrichtigung</div>
           <h2 class="split-words">Meldet sich aufs Handy</h2>
-          <p class="lead">Im Notfall, oder auf Wunsch, schickt Robi eine Nachricht per Telegram. So erfährt jemand davon, auch wenn niemand im Raum ist.</p>
+          <p class="lead">Im Notfall schickt Robi sofort eine Nachricht per Telegram, mit Karte: wo die Person liegt und wie man hinkommt. Und man kann ihn per Chat steuern.</p>
+          <div class="tg-commands">
+            <span class="chip"><code>/status</code> Was macht Robi?</span>
+            <span class="chip"><code>/photo</code> Kamerabild</span>
+            <span class="chip"><code>/map</code> Karte</span>
+            <span class="chip"><code>/follow</code> Folgen</span>
+            <span class="chip"><code>/play</code> Musik</span>
+            <span class="chip"><code>/pause</code> <code>/resume</code> Ruhe bitte</span>
+            <span class="chip"><code>/stop</code> Anhalten</span>
+          </div>
           <div class="demo"><button class="act" id="tg-send">Grüße aus der Präsentation senden</button></div>
           <div class="status-line" id="tg-status"></div>
         </div>
@@ -395,15 +416,44 @@
             <div class="phone-notch"></div>
             <div class="phone-head"><span class="avatar">R</span><div><b>Robi</b><small>Bot</small></div></div>
             <div class="phone-chat" id="tg-chat">
-              <div class="msg">Robi ist bereit.</div>
-              <div class="msg alarm-msg"><b>Notfall:</b> Eine Person reagiert nicht. Position: Büro, am Fenster.</div>
+              <div class="tg-turn" data-step>
+                <div class="msg out">/status<time>14:02</time></div>
+                <div class="msg">Roboter verbunden; aktiv: ruht; Meldungen aktiv.<time>14:02</time></div>
+              </div>
+              <div class="tg-turn" data-step>
+                <div class="msg alarm-msg"><b>🚨 NOTFALL: Person braucht Hilfe</b><br>Grund: reagiert nicht<br>Raum: Büro<br>Position auf der Karte: x = 4,2, y = 1,1<br>Der Roboter holt jetzt Hilfe und führt sie zur Person.<time>14:07</time></div>
+              </div>
+              <div class="tg-turn" data-step>
+                <div class="msg map-msg"><canvas id="tg-map"></canvas><span>Person in Büro (rot), Roboter (blau), Weg vom Start (grün): etwa 7 m</span><time>14:07</time></div>
+              </div>
+              <div class="tg-turn" data-step>
+                <div class="msg out">/pause<time>14:15</time></div>
+                <div class="msg">Telegram-Nachrichten pausiert. Mit /resume wieder aktivieren.<time>14:15</time></div>
+              </div>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 13: thanks -->
+    <!-- 13: problems -->
+    <section class="slide" data-id="probleme" data-transition="pulse" data-chapter="Unterwegs gelernt" data-sweep="50% 50%">
+      <div class="copy ouch-copy">
+        <div class="kicker">13 · Problemchen</div>
+        <h2 class="split-words">Problemchen und Wehwehchen</h2>
+        <p class="lead">Nicht alles lief glatt. Was Robi unterwegs geplagt hat und wie wir es kuriert haben:</p>
+        <div class="ouch-grid">
+          <div class="ouch" data-step><b>USB-Schluckauf</b><p class="sym"><i>Symptom</i>Spannungseinbrüche: über 1800 USB-Resets an einem Tag, das Kamerabild fror ein</p><p class="cure"><i>Therapie</i>Kamera, Lidar und Board verbinden sich selbst neu, Robi hält solange sicher an</p></div>
+          <div class="ouch" data-step><b>Schwerhörig</b><p class="sym"><i>Symptom</i>Motoren brummen ins Mikrofon, Hall im Raum, beim Sprechen hört Robi sich selbst</p><p class="cure"><i>Therapie</i>Signal filtern vor der Erkennung, Weckwort „Robi“, beim Sprechen weghören</p></div>
+          <div class="ouch" data-step><b>Rutschige Füße</b><p class="sym"><i>Symptom</i>Mecanum-Räder rutschen beim Drehen, Robi verschätzt sich, wohin er schaut</p><p class="cure"><i>Therapie</i>die Richtung kommt aus dem Lidar, nicht aus den Rädern</p></div>
+          <div class="ouch" data-step><b>Kein Gefühl für Abstand</b><p class="sym"><i>Symptom</i>mal 5 m vor der Person, mal 10 cm</p><p class="cure"><i>Therapie</i>die Tiefenkamera misst, Robi hält immer etwa 1 m und hat das Gesicht im Bild</p></div>
+          <div class="ouch" data-step><b>Fieber</b><p class="sym"><i>Symptom</i>beim Installieren wird der Pi heiß, dann fallen USB-Geräte aus</p><p class="cure"><i>Therapie</i>nicht fahren, solange installiert wird, ein Prüfskript warnt vorher</p></div>
+          <div class="ouch" data-step><b>Verwechslungsgefahr</b><p class="sym"><i>Symptom</i>Winken sah für die KI fast aus wie „Arm hoch“</p><p class="cure"><i>Therapie</i>Geste gestrichen, die übrigen sind klar verschieden</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 14: thanks -->
     <section class="slide s-title s-thanks" data-id="danke" data-transition="assemble" data-chapter="" data-sweep="50% 50%">
       <canvas class="fill" id="c-danke"></canvas>
       <div class="title-text center">
@@ -412,7 +462,7 @@
         <div class="chips recap">
           <span class="chip">Mecanum-Fahrwerk</span><span class="chip">Lidar &amp; Karte</span><span class="chip">A*-Navigation</span>
           <span class="chip">3D-Raummodell</span><span class="chip">Objekte &amp; Personen</span><span class="chip">Gesten</span>
-          <span class="chip">Sprache offline</span><span class="chip">Healthbot</span><span class="chip">Telegram</span>
+          <span class="chip">Hört und spricht</span><span class="chip">Healthbot</span><span class="chip">Telegram</span>
         </div>
       </div>
     </section>

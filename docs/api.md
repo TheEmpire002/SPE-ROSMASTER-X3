@@ -2115,7 +2115,7 @@ With `--mock` and no address the link simulates quiet values; `POST
 
 | Method | Path | Body | Answer |
 |---|---|---|---|
-| GET | `/sturz/status` | – | `url`, `kamera_url` (MJPEG stream of the detector's room camera or null), `simulation`, `verbunden`, `fehler`, `aktiv`, `raum` (`{name, x, y}` map frame or null), `konfidenz`, `schwelle`, `aktivitaet`, `aktivitaet_text` (German), `klassen` (probability per class), `klassen_text` (German labels), `warm`, `alarm` (the detector's `active_alert` or null), `verlauf` (`[[seconds ago (negative), confidence], …]`, last `FALL_LINK_HISTORY_S`), `ereignisse` (last alarms, newest first: `id`, `zeit` (unix s), `konfidenz`, `test`, `reaktion`) |
+| GET | `/sturz/status` | – | `url`, `kamera_url` (MJPEG stream of the detector's room camera or null), `simulation`, `verbunden`, `fehler`, `aktiv`, `raum` (`{name, x, y}` map frame or null), `konfidenz`, `schwelle`, `aktivitaet`, `aktivitaet_text` (German), `klassen` (probability per class), `klassen_text` (German labels), `warm`, `alarm` (the detector's `active_alert` or null), `verlauf` (`[[seconds ago (negative), confidence], …]`, last `FALL_LINK_HISTORY_S`), `alarm_marken` (new 10.12.: one entry per new alarm of the detector, armed or not, `[[seconds ago (negative), alarm confidence or null, test], …]`, same window; a fall triggered by hand on the detector does not raise `konfidenz`, so the chart marks it from here), `ereignisse` (last alarms, newest first: `id`, `zeit` (unix s), `konfidenz`, `test`, `reaktion`) |
 | POST | `/sturz/einstellungen` | `{"url": "http://10.42.0.80:8080" \| null, "raum": {"name", "x", "y"} \| null}`, both optional | status as above; 400 `{"fehler"}` if malformed. Kept in `FALL_LINK_STATE_PATH` (`~/.rosmaster/sturz.json`) |
 | POST | `/sturz/raum/hier` | `{"name": "Küche"}` (optional) | room point = current map pose; 409 if the pose is not confident |
 | POST | `/sturz/test` | – | triggers a test alarm at the detector (`POST /api/v1/fall/test-alert`) or in the simulation; 409 `{"fehler"}` if unreachable |
@@ -2251,9 +2251,12 @@ run = json.load(urllib.request.urlopen(base + index["laeufe"][0]["pfad"] + "erge
 
 **Presenter mode (`/praesentation`).** A slide show for presenting the robot
 to an audience (`webapp/praesentation.*`, own WebGL model in
-`webapp/robot3d.js`, no internet needed). 13 stations: title, hardware,
-architecture, driving, lidar, map, 3D room, AI, interaction, speech,
-healthbot, Telegram, thanks. Each station shows live data and has buttons
+`webapp/robot3d.js`, no internet needed). 15 stations: title, hardware
+(only the parts the team added), architecture, driving, lidar, map, 3D
+room, AI (with person tracking), interaction, speech (with the live
+microphone feed and its problems), fall detection, healthbot, Telegram
+(scripted chat with the help map), problems ("Problemchen und
+Wehwehchen"), thanks. Each station shows live data and has buttons
 that send the normal commands over `/ws` (`move`, `turn`, `goto`, `home`,
 `collision`, `interaction_start`, `follow`, `say`, `health_check`, ...), so
 the watchdog and all limits apply as usual. It uses no new endpoints.

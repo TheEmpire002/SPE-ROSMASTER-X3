@@ -41,6 +41,7 @@ import numpy as np
 from .. import config
 from ..protocol import DriveCommand, alert_message
 from ..safety import drive_guard
+from ..sensors import depth as depth_module
 from . import assessment as am
 from . import search
 
@@ -79,14 +80,15 @@ class _DriveGone(Exception):
 class Healthbot:
     def __init__(self, watchdog, odometry, homing, lidar=None, pose=None,
                  voice=None, speech=None, mukke=None, report=None, on_finished=None,
-                 wide_pose=None) -> None:
+                 wide_pose=None, depth=None) -> None:
         """``homing`` is a separate ``Homing`` instance (not the one of the
         homing drive) so its display is not overwritten by healthbot drives.
         ``report(message)`` is an async callback that sends a message to all
         clients. ``on_finished(record)`` is called once per check with its
         record (may be sync or async). ``wide_pose`` is an optional second
         pose detection through a fixed wide camera: searches turn towards
-        people it sees before the tilt camera does."""
+        people it sees before the tilt camera does. ``depth`` is the optional
+        depth camera: it measures the distance to the person best."""
         self._watchdog = watchdog
         self._odometry = odometry
         self._homing = homing
@@ -94,6 +96,7 @@ class Healthbot:
         self._pose = pose
         self._wide_pose = wide_pose if wide_pose is not None and getattr(wide_pose, "available", False) else None
         self._view = NEAR_VIEW
+        self._depth = depth if depth is not None and getattr(depth, "available", False) else None
         self._voice = voice
         self._speech = speech
         self._mukke = mukke
@@ -898,25 +901,56 @@ class Healthbot:
             return None
         return size / (2.0 * math.tan(angle / 2.0))
 
+    def _depth_distance(self, person: dict) -> float | None:
+        """Distance (m) from the depth camera in the person's direction, None
+        without a fresh depth image or too few points there."""
+        if self._depth is None or not person.get("box"):
+            return None
+        frame = self._depth.image()
+        raw = getattr(frame, "raw", None) if frame is not None else None
+        if raw is None:
+            return None
+        # the middle of the box only: its edges catch the wall beside them
+        half = (person["box"][2] - person["box"][0]) * self._fov(person) / 2 * config.HEALTH_DEPTH_BOX_SHARE
+        try:
+            return depth_module.distance_towards(
+                raw, self._depth.hfov, self._depth.vfov, person["winkel"],
+                max(config.HEALTH_DEPTH_MIN_HALF_DEG, half), config.HEALTH_DEPTH_MIN_HEIGHT_M,
+                config.HEALTH_DEPTH_MIN_POINTS, config.HEALTH_DEPTH_PERCENTILE)
+        except Exception:  # a broken frame must not stop the check
+            log.exception("HEALTHBOT: depth distance failed")
+            return None
+
     def _estimate_distance(self, person: dict | None) -> float | None:
-        """Distance to the person: the smaller of lidar and image size."""
+        """Distance to the person: the depth camera if it sees them, otherwise
+        the smaller of lidar and image size (the lidar passes over someone
+        lying, the image size is rough)."""
         if person is None:
             return None
+        d = self._depth_distance(person)
+        if d is not None:
+            return d
         found = [d for d in (self._distance(person), self._image_distance(person)) if d is not None]
         return min(found) if found else None
 
     async def _close_in(self, person: dict) -> dict:
-        """Drive up to HEALTH_CLOSE_TARGET_M when found farther than
-        HEALTH_CLOSE_MAX_M, keeping them centred; observing and talking work
-        far better from close by. The drive guard stays on. Returns the
-        person as seen at the end."""
+        """Settle at HEALTH_CLOSE_TARGET_M from the person, keeping them
+        centred: closer when found farther than HEALTH_CLOSE_MAX_M, back
+        when nearer than HEALTH_CLOSE_MIN_M. observing and talking work best
+        from the same distance every time; too near, the camera only sees
+        legs and the person feels crowded. The drive guard stays on, front
+        and rear. Returns the person as seen at the end."""
         d = self._estimate_distance(person)
-        if d is None or d <= config.HEALTH_CLOSE_MAX_M:
+        if d is None or config.HEALTH_CLOSE_MIN_M <= d <= config.HEALTH_CLOSE_MAX_M:
             return person
-        self._note(f"Person etwa {d:.1f} m entfernt -- fährt näher heran")
+        back = d < config.HEALTH_CLOSE_MIN_M
+        if back:
+            self._note(f"Person nur etwa {d:.1f} m entfernt -- setzt zurück")
+        else:
+            self._note(f"Person etwa {d:.1f} m entfernt -- fährt näher heran")
         start = self._odometry.pose()
-        # never further than the first estimate allows: it may be too far already
-        budget = max(0.0, d - config.HEALTH_CLOSE_TARGET_M)
+        # never further than the first estimate allows: it may be wrong
+        budget = abs(d - config.HEALTH_CLOSE_TARGET_M)
         deadline = self._now() + config.HEALTH_CLOSE_MAX_S
         lost_since: float | None = None
         held_since: float | None = None
@@ -938,15 +972,19 @@ class Healthbot:
             lost_since = None
             self._person = p
             d = self._estimate_distance(p)
-            if d is not None and d <= config.HEALTH_CLOSE_TARGET_M:
-                reason = "nah genug"
+            if d is not None and (d >= config.HEALTH_CLOSE_TARGET_M if back else d <= config.HEALTH_CLOSE_TARGET_M):
+                reason = "Abstand erreicht" if back else "nah genug"
                 break
             if self._travelled(start) >= budget:
                 reason = "geschätzte Strecke gefahren"
                 break
             limit = config.HEALTH_APPROACH_OMEGA_MAX
             omega = max(-limit, min(limit, math.radians(p["winkel"]) * 1.5))
-            vx = 0.0 if abs(p["winkel"]) > config.HEALTH_CLOSE_TURN_FIRST_DEG else config.HEALTH_CLOSE_SPEED
+            if back:
+                # straight back while turning to keep them centred
+                vx = -config.HEALTH_CLOSE_BACK_SPEED
+            else:
+                vx = 0.0 if abs(p["winkel"]) > config.HEALTH_CLOSE_TURN_FIRST_DEG else config.HEALTH_CLOSE_SPEED
             if vx > 0.0 and d is not None:
                 # slower just before the goal, but not below the motor minimum
                 share = (d - config.HEALTH_CLOSE_TARGET_M) / config.HEALTH_APPROACH_SLOWDOWN_M
@@ -959,8 +997,8 @@ class Healthbot:
                 break
             if driven.vx <= 0.0:
                 slip.reset()
-            if vx > 0.0 and driven.vx <= 0.0:
-                # drive guard holds: something between, closer it does not get
+            if (vx > 0.0 and driven.vx <= 0.0) or (vx < 0.0 and driven.vx >= 0.0):
+                # drive guard holds: something in the way, front or rear
                 held_since = held_since if held_since is not None else now
                 if now - held_since >= config.HEALTH_HELPER_HOLD_S:
                     reason = "Fahrschutz hält"
@@ -969,7 +1007,7 @@ class Healthbot:
                 held_since = None
             await self._tick()
         self._halt()
-        self._note(f"näher heran: {reason} nach {self._travelled(start):.2f} m")
+        self._note(f"{'zurück' if back else 'näher heran'}: {reason} nach {self._travelled(start):.2f} m")
         if reason == "Räder drehen durch":
             # pressed against the person: room for them, and to turn later
             await self._make_room()
@@ -1302,8 +1340,17 @@ class Healthbot:
 
     # ------------------------------------------------------------------ procedure
 
+    def _use_depth(self, on: bool) -> None:
+        # the drive guard may run it already, the camera stays on while anyone wants it
+        if self._depth is not None:
+            try:
+                self._depth.activate("healthbot", on)
+            except Exception:  # without depth it falls back to lidar and image size
+                log.exception("HEALTHBOT: depth camera not available")
+
     async def _procedure(self) -> None:
         self._use_pose(True)
+        self._use_depth(True)
         try:
             await self._procedure_inner()
         except asyncio.CancelledError:
@@ -1317,6 +1364,7 @@ class Healthbot:
         finally:
             self._watchdog.stop()
             self._use_pose(False)
+            self._use_depth(False)
 
     async def _procedure_inner(self) -> None:
         # 1. approach

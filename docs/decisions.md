@@ -924,3 +924,32 @@ the robot needs to talk freely (then streaming matters more than the cache).
 - *Anstupsen removed:* nudging the person on the floor did not work
   reliably and a robot pushing a person is hard to make safe. After the
   question without an answer the robot now goes straight to getting help.
+
+## E20 — Healthbot keeps about 1 m from the depth camera, help map with the way
+
+*10.12.2026*
+
+- *Distance:* the health check stood sometimes 5 m, sometimes 10 cm from
+  the person. Lidar and image size guessed the distance; the lidar sees
+  legs or furniture, the image size depends on posture. Now the depth
+  camera measures first (`depth.distance_towards`): only depth points in a
+  narrow band around the person's bearing (box width times field of view,
+  `HEALTH_DEPTH_BOX_SHARE`, at least `HEALTH_DEPTH_MIN_HALF_DEG`), above
+  the floor (`HEALTH_DEPTH_MIN_HEIGHT_M`), and of those the 25th percentile
+  (`HEALTH_DEPTH_PERCENTILE`), so the person in front of the wall wins.
+  Lidar and image remain the fallback when the depth camera has no image.
+- *Both ways:* between `HEALTH_CLOSE_MIN_M` (0.7) and `HEALTH_CLOSE_MAX_M`
+  (1.3) the robot stays; closer than that it backs off slowly
+  (`HEALTH_CLOSE_BACK_SPEED`), further away it drives up, each time to
+  `HEALTH_CLOSE_TARGET_M` (1.0). The drive guard checks both directions.
+- *Why only a bearing band:* the person box comes from the C270 on its
+  tilt mount; the tilt is not calibrated against the depth camera, so the
+  box cannot be mapped to depth pixels. The bearing is good enough.
+- *Face:* during the health check the camera tilt holds the face in the
+  middle of the image (`CAMERA_TILT_FACE_Y` 0.5) instead of high up
+  (`CAMERA_TILT_HEAD_Y`, room for gestures below).
+- *Help map:* the Telegram emergency map now also draws the way from the
+  start of the map (usually the door) to the person, planned with the
+  normal A* planner (`TELEGRAM_HELP_MAP_WAY`, goal snapped up to
+  `TELEGRAM_HELP_WAY_SNAP_M` because a person lying at a wall sits in an
+  obstacle cell). If planning fails, the map goes out without the way.

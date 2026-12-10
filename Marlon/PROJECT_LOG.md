@@ -1661,3 +1661,20 @@ the raw data in `robot-protokolle/2026-10-28_sensorcheck/`.
 - **What:** `MapControl.start()` also starts the drive when always-on mapping has the main map loaded (`_growing`) and the lidar odometry runs; it then resumes a map paused by the user. Refused with a reason while a new map is still being founded (driving would spoil the still scans) and while a slam map waits for adopt/discard. On `/map` the button „Kartierfahrt starten“ with its status line moved into the „Dauerkartierung“ section. `docs/api.md` updated.
 - **Result:** Not tested yet (no Python on the laptop).
 - **Open:** On the robot: start the mapping drive from the Dauerkartierung, watch whether the integrate gate keeps writing while it turns at walls and on lanes (it skips turns faster than 0.15 rad/s), and whether it reaches „Karte vollständig“.
+
+### 10.12.2026 – Presentation feedback worked in (Marlon, with Claude)
+
+- **What:** Feedback from the test run of the presentation, point by point:
+  - 3D model more realistic; the hardware slide only shows what we added (camera with the 3D-printed tilt mount that moves up and down in the model, microphone with sound rings, speaker, Hailo).
+  - Driving slide: the Shift arrow no longer runs off the picture.
+  - AI slide: the person camera tab is now "Personen-Tracking" with live skeleton and a "Tracking an" button.
+  - Gestures: "Winken" removed (too close to "Arm hoch"), new joke in the voice slide.
+  - Voice slide: live microphone feed (waveform, what Vosk hears) with badges for the problems (motors humming, robot deaf while speaking, distance, echo); button "Robi, fahr einen Meter nach vorne" as a speech command with action.
+  - Fall slide: "Test-Sturz auslösen" removed; every alarm of the wifi team's detector, also one triggered by hand, appears as a red line in the chart (`alarm_marken` in `/sturz/status`).
+  - Healthbot: distance from the depth camera, keeps about 1 m both ways (backs off when too close), face centred by the camera tilt (decision E20).
+  - Telegram: commands as chips, a scripted chat step by step (/status, emergency text, map with the way, /pause); the real emergency map now draws the way from the start to the person.
+  - New slide "Problemchen und Wehwehchen" before the thanks: USB dropouts, microphone, wheel slip, distance, heat, gesture mix-up, each with "Symptom" and "Therapie". So the talk goes features → problems → happy end.
+  - Contrast for a dark room: lighter greys, stronger lines, quieter background; dark background kept.
+- **Why:** The room light will be off, some text was hard to read; the audience should see what we built, not the Yahboom parts.
+- **Result:** `test_health.py` (new: depth distance, settling at 1 m from too close/too far, face tilt), `test_fall_link.py` pass; slides checked with headless renders.
+- **Open:** Try the 1 m distance and the help map with the way on the robot; look at the contrast on the real projector.

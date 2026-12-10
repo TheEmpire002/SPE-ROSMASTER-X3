@@ -27,6 +27,11 @@ MAP_IMAGE_MAX_SCALE = 8
 # healthbot help report: the fall detector's room is named when the person
 # lies within this distance (m) of its point (a room is a few metres across)
 TELEGRAM_HELP_ROOM_RADIUS_M = 3.0
+# the help map also draws the way from the start of the map (usually the
+# door) to the person; a person lying against a wall sits in an obstacle
+# cell, so the goal may move this far (m) to the nearest drivable cell
+TELEGRAM_HELP_MAP_WAY = True
+TELEGRAM_HELP_WAY_SNAP_M = 1.0
 
 # --- Serial connection to the expansion board --------------------------------
 
@@ -1511,9 +1516,12 @@ CAMERA_TILT_SPEED_DEG_S = 60.0
 # and moves smoothly instead of in visible jumps (only changes are sent)
 CAMERA_TILT_HZ = 50
 # auto mode: keep the head of the person in question at this height in the
-# image (0 top .. 1 bottom); room above it for raised arms (gestures)
+# image (0 top .. 1 bottom); room above it for raised arms (gestures).
+# during the health check no gestures matter: the face goes to
+# CAMERA_TILT_FACE_Y, the middle, where the check looks at it
 CAMERA_TILT_AUTO = True
 CAMERA_TILT_HEAD_Y = 0.3
+CAMERA_TILT_FACE_Y = 0.5
 # no correction within this band (share of the image height): pose noise
 CAMERA_TILT_DEADBAND = 0.06
 # share of the measured error corrected per new image; the image is already
@@ -2285,15 +2293,29 @@ HEALTH_SPOT_CONFIRM_FRAMES = 3
 
 # Overall picture: observe this long (s) how much the person moves.
 HEALTH_OBSERVE_S = 5.0
-# found from afar (approach watch, viewpoint, across the room): farther than
-# HEALTH_CLOSE_MAX_M (m) it first drives up to HEALTH_CLOSE_TARGET_M, keeping
-# them centred, at most HEALTH_CLOSE_MAX_S (s). robot test 09.12.: it stayed
-# far away, observed and spoke from there. the distance is the smaller of the
-# lidar and the size in the image: the lidar passes over someone lying
-HEALTH_CLOSE_MAX_M = 1.6
-HEALTH_CLOSE_TARGET_M = 1.1
+# the same distance to the person every time: farther than HEALTH_CLOSE_MAX_M
+# (m) it drives up to HEALTH_CLOSE_TARGET_M, nearer than HEALTH_CLOSE_MIN_M it
+# backs off to it, keeping them centred, at most HEALTH_CLOSE_MAX_S (s).
+# robot test 09.12.: it stayed far away and spoke from there; presentation
+# feedback 10.12.: sometimes 5 m, sometimes 10 cm, wanted is about 1 m
+HEALTH_CLOSE_MAX_M = 1.3
+HEALTH_CLOSE_TARGET_M = 1.0
+HEALTH_CLOSE_MIN_M = 0.7
 HEALTH_CLOSE_MAX_S = 20.0
 HEALTH_CLOSE_SPEED = 0.2
+HEALTH_CLOSE_BACK_SPEED = 0.12
+# distance from the depth camera first, it measures the person itself; without
+# a fresh image the smaller of lidar and image size (the lidar passes over
+# someone lying). the band in the person's direction: this share of the box
+# width, at least HEALTH_DEPTH_MIN_HALF_DEG either side; points lower than
+# HEALTH_DEPTH_MIN_HEIGHT_M (m) count as floor; at least HEALTH_DEPTH_MIN_POINTS
+# points, of which the HEALTH_DEPTH_PERCENTILE percentile (the near part is the
+# person, the far part the wall behind)
+HEALTH_DEPTH_BOX_SHARE = 0.6
+HEALTH_DEPTH_MIN_HALF_DEG = 2.0
+HEALTH_DEPTH_MIN_HEIGHT_M = 0.08
+HEALTH_DEPTH_MIN_POINTS = 30
+HEALTH_DEPTH_PERCENTILE = 25.0
 # turns on the spot first while the person is further off centre (degrees)
 HEALTH_CLOSE_TURN_FIRST_DEG = 15.0
 # body sizes (m) for the distance from the image: standing height, sitting

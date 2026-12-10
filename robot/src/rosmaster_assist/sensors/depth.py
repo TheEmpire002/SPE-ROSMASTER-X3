@@ -207,6 +207,30 @@ def robot_points(depth_mm, hfov: float, vfov: float, step: int = 2):
     return x, y, z, valid
 
 
+def distance_towards(depth_mm, hfov: float, vfov: float, bearing_deg: float, half_deg: float,
+                     min_height_m: float, min_points: int, percentile: float,
+                     step: int = 4) -> float | None:
+    """Distance (m) to what stands in direction ``bearing_deg`` (0 front,
+    + left), within ``half_deg`` either side, floor left out.
+
+    a low percentile of the points: the person stands in front of the
+    wall behind them, so the near part of the band is the person. None when
+    fewer than ``min_points`` points are left
+    """
+    import numpy as np
+
+    if not hfov or not vfov:
+        return None
+    x, y, z, _ = robot_points(depth_mm, hfov, vfov, step)
+    if x.size == 0:
+        return None
+    angle = np.degrees(np.arctan2(y, x))
+    keep = (np.abs(angle - bearing_deg) <= half_deg) & (z >= min_height_m) & (x > 0.0)
+    if int(keep.sum()) < min_points:
+        return None
+    return float(np.percentile(np.hypot(x[keep], y[keep]), percentile))
+
+
 def evaluate(depth_mm, hfov: float, vfov: float, prev_floor=None):
     """Depth image -> (obstacle points, free cells, floor plane, newly detected?,
     obstacle mask).

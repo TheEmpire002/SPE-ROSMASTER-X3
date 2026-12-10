@@ -35,7 +35,11 @@ Cases:
   the person; a helper who does not follow is called again, then it goes
   alone; a sentence that did not come out is said again;
 * search.py: viewpoints, search points on a map, someone behind the robot;
-* someone upright-looking where the person lies is never the helper.
+* someone upright-looking where the person lies is never the helper;
+* distance to the person from the depth image (person in front of the
+  wall, beside them, no image); it settles at about 1 m, backing off when
+  too close and driving up when too far;
+* camera tilt: the face goes to the middle during the health check.
 """
 
 import asyncio
@@ -1358,6 +1362,70 @@ def test_camera_tilt_hold() -> None:
     check("released: tracks the head again", tilt._target != before, f"{tilt._target}")
 
 
+def test_depth_distance() -> None:
+    print("Distance to the person from the depth image")
+    from rosmaster_assist.sensors import depth
+
+    hfov, vfov = math.radians(58.0), math.radians(45.0)
+    image = np.full((240, 320), 2000, np.uint16)  # wall at 2 m
+    image[:, 150:170] = 900                       # person straight ahead at 0.9 m
+    args = (0.08, 30, 25.0)
+    d = depth.distance_towards(image, hfov, vfov, 0.0, 3.0, *args)
+    check("person ahead: about 0.9 m", d is not None and 0.85 <= d <= 1.05, f"{d}")
+    d = depth.distance_towards(image, hfov, vfov, 20.0, 3.0, *args)
+    check("beside the person: the wall", d is not None and d > 1.8, f"{d}")
+    empty = np.zeros((240, 320), np.uint16)
+    check("no measurements: None", depth.distance_towards(empty, hfov, vfov, 0.0, 3.0, *args) is None)
+    check("never connected (fov 0): None", depth.distance_towards(image, 0.0, 0.0, 0.0, 3.0, *args) is None)
+
+
+def test_camera_tilt_face() -> None:
+    print("Camera tilt centres the face during the health check")
+    from rosmaster_assist.sensors.camera_tilt import CameraTilt
+
+    class Driver:
+        connected = False
+
+    face = {"on": False}
+    tilt = CameraTilt(Driver(), face_source=lambda: face["on"])
+    check("otherwise: head high, room for gestures", tilt._head_target() == config.CAMERA_TILT_HEAD_Y)
+    face["on"] = True
+    check("health check: face in the middle", tilt._head_target() == config.CAMERA_TILT_FACE_Y)
+    broken = CameraTilt(Driver(), face_source=lambda: 1 / 0)
+    check("broken source: head high", broken._head_target() == config.CAMERA_TILT_HEAD_Y)
+
+
+async def _settle_from(start_m: float) -> tuple[float, str]:
+    """Robot ``start_m`` from a standing person, depth camera measuring; returns
+    the distance after closing in and the timeline."""
+    a = Setup("stehend")
+    w = a.world
+    ox, oy = sim.STANDARD_LOCATION
+    w.x, w.y, w.th = ox - start_m, oy, 0.0
+    hb = a.hb
+    hb._use_pose(True)
+    hb._depth_distance = lambda p: math.hypot(ox - w.x, oy - w.y)
+    person = hb._seen()
+    if person is None:
+        return math.nan, "person not seen"
+    await hb._close_in(person)
+    texts = " | ".join(e["text"] for e in hb.status()["timeline"])
+    return math.hypot(ox - w.x, oy - w.y), texts
+
+
+async def case_settle_distance() -> None:
+    print("Settles at about 1 m from the person, from too close and from too far")
+    lo, hi = config.HEALTH_CLOSE_TARGET_M - 0.1, config.HEALTH_CLOSE_TARGET_M + 0.15
+    d, texts = await _settle_from(0.4)
+    check("too close: backs off", "setzt zurück" in texts, texts)
+    check("too close: ends at about 1 m", lo <= d <= hi, f"{d:.2f} m | {texts}")
+    d, texts = await _settle_from(2.2)
+    check("too far: drives up", "fährt näher heran" in texts, texts)
+    check("too far: ends at about 1 m", lo <= d <= hi, f"{d:.2f} m | {texts}")
+    d, texts = await _settle_from(1.1)
+    check("about right: stays", texts == "" and abs(d - 1.1) < 0.02, f"{d:.2f} m | {texts}")
+
+
 async def case_lying_preferred() -> None:
     print("Someone upright next to the person on the floor: checks the lying one")
     ox, oy = sim.STANDARD_LOCATION
@@ -1796,6 +1864,7 @@ async def run_all() -> None:
     await case_helper_on_the_way()
     await case_wheels_slip()
     await case_spot_standoff()
+    await case_settle_distance()
 
 
 def main() -> None:
@@ -1816,6 +1885,8 @@ def main() -> None:
         test_detection()
         test_posture()
         test_camera_tilt_hold()
+        test_camera_tilt_face()
+        test_depth_distance()
         test_search()
         test_helper_stops_away()
         test_wellbeing_and_patient()

@@ -12,7 +12,7 @@ const fmt = (v, digits = 2) => Number(v || 0).toFixed(digits).replace(".", ",");
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const C = {
   deep: "#000028", deep2: "#0a0a3c", petrol: "#009999", petrolLight: "#00c1b6", bright: "#00ffb9",
-  cyan: "#00e6dc", grey: "#b3b3be", grey2: "#7d8099", orange: "#ff9000", red: "#ff2640", yellow: "#ffd732",
+  cyan: "#00e6dc", grey: "#d6d6de", grey2: "#a4a7bc", orange: "#ff9000", red: "#ff2640", yellow: "#ffd732",
 };
 const FONT = '"Siemens Sans", "Segoe UI", sans-serif';
 const hasGsap = typeof window.gsap !== "undefined";
@@ -164,7 +164,6 @@ async function refreshBattery() {
     if (m.akku_prozent != null) parts.push(`Akku ${Math.round(m.akku_prozent)} %`);
     if (m.akku_v != null) parts.push(`${fmt(m.akku_v, 1)} V`);
     battery.text = parts.join(" · ");
-    $("hw-akku").textContent = battery.text ? `${battery.text}, Spannung wird überwacht` : "Spannung wird überwacht";
     updateConnection();
   } catch {
     // diagnostics are optional, the slide works without them
@@ -780,7 +779,7 @@ const TRANSITIONS = {
       ctx.globalCompositeOperation = "source-over";
       // level bars in the readout
       const bars = Array.from({ length: 10 }, (_, i) => (Math.abs(Math.sin(t * 7 + i * 1.7)) * amp > 30 ? "▮" : "▯")).join("");
-      drawReadout(ctx, 150, 930, `HÖRT ZU  ${bars}`, "„Robi …“ · Vosk offline");
+      drawReadout(ctx, 150, 930, `HÖRT ZU  ${bars}`, "„Robi …“ · Vosk auf dem Pi");
     },
   },
 
@@ -1212,8 +1211,8 @@ const director = (() => {
       ["+ −", null, false, "Kamera neigen", null],
       [null, "+", false, null, () => quiet({ type: "camera_tilt", schritt: TILT_STEP_DEG }) && "Kamera hoch"],
       [null, "-", false, null, () => quiet({ type: "camera_tilt", schritt: -TILT_STEP_DEG }) && "Kamera runter"],
-      ["⇧1–4", null, true, "Geste anzeigen", null],
-      ...["folgen", "bereit", "herkommen", "weggehen"].map((m, i) => [null, `Digit${i + 1}`, true, null, ia(m)]),
+      ["⇧1–3", null, true, "Geste anzeigen", null],
+      ...["folgen", "bereit", "weggehen"].map((m, i) => [null, `Digit${i + 1}`, true, null, ia(m)]),
       ["⇧0", "Digit0", true, "Live-Anzeige", ia("live")],
     ],
   };
@@ -1606,7 +1605,7 @@ function b64bytes(b64) {
 
 // --- 1: hardware with callouts, the camera flies to each part --------------------
 (() => {
-  let stage = null;
+  let stage = null, demoTilt = false, clock = 0;
   const HOME = { dist: 0.78, target: [0, 0, 0.17] };
   const items = [...document.querySelectorAll('.slide[data-id="hardware"] .parts li')];
   const labels = items.map((li) => {
@@ -1647,10 +1646,20 @@ function b64bytes(b64) {
       // all parts shown: step back to the whole robot
       if (n > 0 && n < items.length) focus(Robot3D && stage && stage.robot.anchors[items[n - 1].dataset.anchor]);
       else focus(null);
+      // the part in focus moves: camera tilts, sound waves at speaker and microphone
+      const effect = n > 0 && n < items.length ? items[n - 1].dataset.effect : null;
+      demoTilt = effect === "tilt";
+      if (stage) {
+        stage.robot.setEffect("speaker", effect === "speaker");
+        stage.robot.setEffect("mic", effect === "mic");
+      }
     },
     frame(dt) {
       if (!stage) return;
-      stage.robot.animate(dt, motion.vx, motion.vy, motion.omega, 7.5, tiltDegrees());
+      clock += dt;
+      // the camera step shows the whole range of the servo, -30 to +60 degrees
+      const tilt = demoTilt ? 15 + 45 * Math.sin(clock * 1.4) : tiltDegrees();
+      stage.robot.animate(dt, motion.vx, motion.vy, motion.omega, 7.5, tilt);
       stage.scene.render(dt);
       const svg = $("hw-lines");
       const w = stage.scene.width, h = stage.scene.height;
@@ -1768,7 +1777,8 @@ function b64bytes(b64) {
       const speed = Math.hypot(motion.vx, motion.vy);
       arrow.visible = speed > 0.02;
       if (arrow.visible) {
-        const len = 0.18 + speed * 0.6;
+        // grows with the speed but levels off, so shift does not push it out of the frame
+        const len = 0.16 + 0.2 * Math.tanh(speed / 0.3);
         arrow.local = M4.multiply(M4.translation(0, 0, 0.002), M4.multiply(M4.rotation(0, 0, 1, Math.atan2(motion.vy, motion.vx)), M4.scaling(len, len * 0.9, 1)));
       }
       stage.robot.animate(dt, motion.vx, motion.vy, motion.omega, 7.5, tiltDegrees());
@@ -2568,18 +2578,72 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
       .join("") || '<span class="obj">Gerade nichts im Bild</span>';
     if (hasGsap) gsap.fromTo(box.children, { scale: 0.6, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.45, stagger: 0.05, ease: "back.out(2)" });
   }, 700);
+  // tracking tab: boxes with the track number over the person camera;
+  // the pose net only runs while the interaction is on
+  const trackSurface = canvas2d($("ki-track"));
+  let tracking = false, people = [];
+  const pose = poller(async () => {
+    const ia = live.state && live.state.interaktion;
+    if (!ia || !ia.aktiv) { people = []; return; }
+    people = (await api("/interaktion/pose")).personen || [];
+  }, 200);
+  function drawTracks() {
+    const { ctx, w, h } = trackSurface();
+    ctx.clearRect(0, 0, w, h);
+    const ia = (live.state && live.state.interaktion) || {};
+    $("ki-track-hint").textContent = !ia.aktiv ? "Tracking ist aus: Robi sieht nur das Bild"
+      : people.length ? `${people.length} ${people.length === 1 ? "Person" : "Personen"} im Bild, jede behält ihre Nummer`
+      : "Tracking an: wartet auf eine Person";
+    if (!tracking || !people.length || !img.naturalWidth) return;
+    // the image is letterboxed (object-fit: contain)
+    const s = Math.min(w / img.naturalWidth, h / img.naturalHeight);
+    const iw = img.naturalWidth * s, ih = img.naturalHeight * s;
+    const ox = (w - iw) / 2, oy = (h - ih) / 2;
+    ctx.font = `600 18px ${FONT}`;
+    ctx.lineWidth = 3;
+    for (const p of people) {
+      if (!p.box) continue;
+      const x = ox + p.box[0] * iw, y = oy + p.box[1] * ih;
+      const bw = (p.box[2] - p.box[0]) * iw, bh = (p.box[3] - p.box[1]) * ih;
+      const color = p.ziel ? C.bright : C.cyan;
+      ctx.strokeStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 10;
+      ctx.strokeRect(x, y, bw, bh);
+      ctx.shadowBlur = 0;
+      const label = `${p.id != null ? `Person ${p.id}` : "Person"}${p.ziel ? " · folgt" : ""}`;
+      const tw = ctx.measureText(label).width + 14;
+      ctx.fillStyle = color;
+      ctx.fillRect(x - 1.5, y - 28, tw, 28);
+      ctx.fillStyle = "#000028";
+      ctx.fillText(label, x + 6, y - 8);
+    }
+  }
+  function setTracking(on) {
+    tracking = on;
+    $("ki-track-demo").hidden = !on;
+    if (on) pose.start(); else { pose.stop(); people = []; }
+  }
   tabs.forEach((t) => t.addEventListener("click", () => {
     tabs.forEach((x) => x.classList.toggle("on", x === t));
     source = t.dataset.src;
+    setTracking("track" in t.dataset);
     play();
   }));
   hooks.ki = {
-    enter() { play(); status.start(); },
+    enter() {
+      play();
+      status.start();
+      const on = tabs.find((t) => t.classList.contains("on"));
+      setTracking(!!on && "track" in on.dataset);
+    },
     leave() {
       // dropping the src ends the mjpeg stream, the pi stops encoding it
       img.removeAttribute("src");
       status.stop();
+      setTracking(false);
     },
+    frame: drawTracks,
   };
 })();
 
@@ -2708,12 +2772,13 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
     const st = (live.state && live.state.stimme) || {};
     const target = st.spricht ? 1 : sp.geweckt ? 0.7 : sp.verfuegbar ? 0.25 : 0.08;
     energy += (target - energy) * Math.min(1, dt * 4);
-    const cx = w / 2, cy = h / 2, r0 = 72;
+    // sized to the canvas: the ring shrank when the live feed was added
+    const k = Math.min(w, h) / 340, cx = w / 2, cy = h / 2, r0 = 72 * k;
     const bars = 72;
     for (let i = 0; i < bars; i++) {
       const a = (i / bars) * Math.PI * 2 - Math.PI / 2;
       const wave = Math.sin(t * 5 + i * 0.7) * 0.5 + Math.sin(t * 3.1 - i * 1.3) * 0.5;
-      const len = 8 + energy * (30 + 40 * Math.abs(wave));
+      const len = (8 + energy * (30 + 40 * Math.abs(wave))) * k;
       ctx.strokeStyle = st.spricht ? `rgba(0,255,185,${0.5 + 0.5 * Math.abs(wave)})` : `rgba(0,193,182,${0.35 + 0.4 * energy})`;
       ctx.lineWidth = 3;
       ctx.lineCap = "round";
@@ -2723,7 +2788,84 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
       ctx.stroke();
     }
   }
-  hooks.sprache = { state: updateState, enter: updateState, frame: draw };
+  // live microphone: what the recognizer hears, to show why it struggles
+  const feedSurface = canvas2d($("mf-wave"));
+  const COLUMNS = 160, BLOCK_S = 0.02;  // 3.2 s of sound, one column per 20 ms
+  let peaks = [], socket = null, rate = null, pending = 0, pendingPeak = 0, shown = false, heardAt = 0;
+  function openSound() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    try {
+      socket = new WebSocket(`${proto}//${location.host}/sprache/ton`);
+    } catch {
+      socket = null;
+      return;
+    }
+    socket.binaryType = "arraybuffer";
+    socket.onmessage = (e) => {
+      if (typeof e.data === "string") {
+        try { rate = JSON.parse(e.data).rate; } catch { /* heartbeat only */ }
+        return;
+      }
+      if (!rate) return;
+      heardAt = performance.now();
+      const pcm = new Int16Array(e.data);
+      const block = Math.max(1, Math.round(rate * BLOCK_S));
+      for (let i = 0; i < pcm.length; i++) {
+        pendingPeak = Math.max(pendingPeak, Math.abs(pcm[i]) / 32768);
+        if (++pending >= block) {
+          peaks.push(pendingPeak);
+          pending = 0;
+          pendingPeak = 0;
+        }
+      }
+      if (peaks.length > COLUMNS) peaks.splice(0, peaks.length - COLUMNS);
+    };
+    // reconnect while the slide is shown, e.g. after a usb dropout of the mic
+    socket.onclose = () => { socket = null; if (shown) setTimeout(() => { if (shown && !socket) openSound(); }, 1500); };
+  }
+  let liveInfo = {};
+  const listen = poller(async () => { liveInfo = await api("/sprache/live"); }, 250);
+  function drawFeed() {
+    const { ctx, w, h } = feedSurface();
+    ctx.clearRect(0, 0, w, h);
+    const mid = h / 2, step = w / COLUMNS;
+    ctx.strokeStyle = "rgba(179,179,190,0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(w, mid); ctx.stroke();
+    const offset = COLUMNS - peaks.length;
+    for (let i = 0; i < peaks.length; i++) {
+      const p = peaks[i];
+      // square root so quiet speech is still visible next to loud noise
+      const half = Math.max(1, Math.sqrt(p) * (mid - 4));
+      ctx.fillStyle = p > 0.95 ? C.red : p > 0.5 ? C.orange : C.bright;
+      ctx.fillRect((offset + i) * step, mid - half, Math.max(1, step - 1.5), half * 2);
+    }
+    const deaf = !!liveInfo.taub;
+    const moving = Math.hypot(motion.vx, motion.vy) > 0.02 || Math.abs(motion.omega) > 0.05;
+    $("mi-deaf").classList.toggle("on", deaf);
+    $("mi-motor").classList.toggle("on", moving);
+    const silent = performance.now() - heardAt > 2000;
+    $("mf-state").textContent = !liveInfo.verfuegbar ? "Mikrofon nicht verfügbar"
+      : deaf ? "taub, Robi spricht" : silent ? "kein Ton" : `Pegel ${Math.round((liveInfo.pegel || 0) * 100)} %`;
+    $("mf-partial").textContent = liveInfo.teil ? `versteht gerade: „${liveInfo.teil}“` : "";
+  }
+  hooks.sprache = {
+    state: updateState,
+    enter() {
+      updateState();
+      shown = true;
+      peaks = [];
+      if (!socket) openSound();
+      listen.start();
+    },
+    leave() {
+      shown = false;
+      listen.stop();
+      if (socket) socket.close();
+      socket = null;
+    },
+    frame(dt) { draw(dt); drawFeed(); },
+  };
   $("say-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = $("say-text").value.trim();
@@ -2834,7 +2976,11 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
     ctx.textAlign = "right";
     ctx.fillText(`Alarm ab ${Math.round(thr * 100)} %`, w - pad.r, Y(thr) - 6);
     const pts = (status && status.verlauf) || [];
-    if (pts.length < 2) return;
+    if (pts.length >= 2) drawCurve(ctx, pts, X, Y, pad, gh, thr);
+    drawMarks(ctx, X, Y, pad, gh, w);
+  }
+
+  function drawCurve(ctx, pts, X, Y, pad, gh, thr) {
     const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + gh);
     grad.addColorStop(0, "rgba(255,38,64,0.35)");
     grad.addColorStop(clamp(1 - thr, 0, 1), "rgba(0,193,182,0.25)");
@@ -2856,6 +3002,33 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
     ctx.shadowBlur = 10;
     ctx.stroke();
     ctx.shadowBlur = 0;
+  }
+
+  // alarms of the detector as red lines: a fall triggered by hand over the
+  // wifi team's detector does not raise the curve, it would not show otherwise
+  function drawMarks(ctx, X, Y, pad, gh, w) {
+    const marks = (status && status.alarm_marken) || [];
+    ctx.font = `600 14px ${FONT}`;
+    for (const [t, conf, test] of marks) {
+      const x = X(t);
+      if (x < pad.l) continue;
+      ctx.strokeStyle = C.red;
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = C.red;
+      ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.moveTo(x, pad.t - 4); ctx.lineTo(x, pad.t + gh); ctx.stroke();
+      ctx.shadowBlur = 0;
+      if (conf != null) {
+        ctx.fillStyle = C.red;
+        ctx.beginPath(); ctx.arc(x, Y(conf), 6, 0, Math.PI * 2); ctx.fill();
+      }
+      const label = test ? "Sturz manuell ausgelöst" : "Sturz erkannt";
+      // keep the label inside the chart near the right edge
+      const right = x + ctx.measureText(label).width + 10 > w - 16;
+      ctx.textAlign = right ? "right" : "left";
+      ctx.fillStyle = "#fff";
+      ctx.fillText(label, right ? x - 8 : x + 8, pad.t + 10);
+    }
   }
 
   function arm(on) {
@@ -2888,7 +3061,6 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
   }
 
   $("fd-arm").addEventListener("click", () => arm());
-  $("fd-test").addEventListener("click", testFall);
 
   // setup, set once before the talk; fields are filled from the server when opened
   $("fd-setup").addEventListener("toggle", () => {
@@ -3511,7 +3683,9 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
       const chat = $("tg-chat");
       chat.append(msg);
       if (hasGsap) gsap.fromTo(msg, { y: 40, scale: 0.8, opacity: 0, transformOrigin: "0% 100%" }, { y: 0, scale: 1, opacity: 1, duration: 0.6, ease: "back.out(1.8)" });
-      while (chat.children.length > 6) chat.firstElementChild.remove();
+      // only the sent greetings go, the scripted chat stays
+      const sent = chat.querySelectorAll(".msg.new");
+      if (sent.length > 3) sent[0].remove();
       $("tg-status").textContent = "Gesendet, schaut aufs Handy!";
     } catch (err) {
       $("tg-status").textContent = `Nicht gesendet: ${err.message}`;
@@ -3520,6 +3694,67 @@ const mapShared = {};  // the healthbot minimap decodes the map the same way
       button.disabled = false;
     }
   });
+
+  // the map from the emergency message, as Robi sends it: floor plan, green
+  // start at the door, the way drawing itself to the red person
+  const view = canvas2d($("tg-map"));
+  const walls = [[0, 0, 8, 0], [8, 0, 8, 5], [8, 5, 0, 5], [0, 5, 0, 0], [3.2, 0, 3.2, 3.2], [5.6, 5, 5.6, 2.4], [5.6, 1.2, 5.6, 0]];
+  const way = [[0.6, 4.4], [2.2, 4.2], [4.4, 3.8], [5.6, 1.8], [6.6, 1.4], [7.2, 0.9]];
+  const robot = [6.4, 1.5];
+  let progress = 0, mapShown = false, t = 0;
+
+  function drawMap() {
+    const { ctx, w, h } = view();
+    const s = Math.min((w - 16) / 8, (h - 16) / 5);
+    const ox = (w - 8 * s) / 2, oy = (h - 5 * s) / 2;
+    const X = (x) => ox + x * s, Y = (y) => oy + y * s;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "#1e1e1e";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    for (const [x1, y1, x2, y2] of walls) { ctx.beginPath(); ctx.moveTo(X(x1), Y(y1)); ctx.lineTo(X(x2), Y(y2)); ctx.stroke(); }
+    // the way, drawn up to the current progress
+    const lens = way.slice(1).map((p, i) => Math.hypot(p[0] - way[i][0], p[1] - way[i][1]));
+    let left = progress * lens.reduce((a, b) => a + b, 0);
+    ctx.strokeStyle = "rgb(80,140,230)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(X(way[0][0]), Y(way[0][1]));
+    for (let i = 1; i < way.length && left > 0; i++) {
+      const k = Math.min(1, left / lens[i - 1]);
+      left -= lens[i - 1];
+      const a = way[i - 1], b = way[i];
+      ctx.lineTo(X(a[0] + (b[0] - a[0]) * k), Y(a[1] + (b[1] - a[1]) * k));
+    }
+    ctx.stroke();
+    const dot = (p, r, colour) => { ctx.fillStyle = colour; ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), r, 0, Math.PI * 2); ctx.fill(); };
+    dot(way[0], 7, "rgb(40,170,70)");
+    dot(robot, 7, "rgb(40,110,220)");
+    // the person pulses so the eye finds it at once
+    const pulse = 9 + Math.sin(t * 4) * 2;
+    ctx.globalAlpha = 0.25;
+    dot(way[way.length - 1], pulse + 6, "rgb(225,30,30)");
+    ctx.globalAlpha = 1;
+    dot(way[way.length - 1], 9, "rgb(225,30,30)");
+  }
+
+  hooks.telegram = {
+    enter() { progress = 0; mapShown = false; },
+    steps(n) {
+      const now = n >= 3;
+      if (now && !mapShown) progress = 0;
+      mapShown = now;
+      if (mapShown) drawMap();
+    },
+    frame(dt) {
+      if (!mapShown) return;
+      t += dt;
+      progress = Math.min(1, progress + dt / 2.2);
+      drawMap();
+    },
+  };
 })();
 
 // --- 13: thanks: robot with sparkles ------------------------------------------------

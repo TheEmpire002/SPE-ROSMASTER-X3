@@ -106,6 +106,11 @@ class FallLink:
         self.error: str | None = None
         self.data: dict[str, Any] = {}
         self._history: deque[tuple[float, float]] = deque()
+        # (clock, alarm confidence or None, test) per new alarm, for the chart: a
+        # fall triggered by hand on the detector leaves the confidence low,
+        # so the curve alone would not show it
+        self._marks: deque[tuple[float, float | None, bool]] = deque()
+        self._marked_id: Any = None
         self.events: deque[dict[str, Any]] = deque(maxlen=config.FALL_LINK_EVENTS)
         # alarm ids already handled, oldest first (dict keeps the order)
         self._seen: dict[Any, None] = {}
@@ -154,6 +159,8 @@ class FallLink:
             self.url = url
             self.connected, self.error, self.data = False, None, {}
             self._history.clear()
+            self._marks.clear()
+            self._marked_id = None
             self._first_poll = True
             # another detector may count its ids from 1 again
             self._seen.clear()
@@ -241,6 +248,7 @@ class FallLink:
             self._history.popleft()
         alert = data.get("active_alert")
         first, self._first_poll = self._first_poll, False
+        self._mark(alert, now, first)
         if isinstance(alert, dict) and alert.get("id") not in self._seen and now >= self._retry_at:
             self._mark_seen(alert.get("id"))
             if first:
@@ -248,6 +256,18 @@ class FallLink:
                 log.info("Fall detector reports an older alarm %s -- ignored", alert.get("id"))
             else:
                 await self._on_fall(alert)
+
+    def _mark(self, alert: Any, now: float, first: bool) -> None:
+        """Remember each new alarm for the chart, armed or not."""
+        alert_id = alert.get("id") if isinstance(alert, dict) else None
+        if alert_id is not None and alert_id != self._marked_id:
+            self._marked_id = alert_id
+            if not first:  # latched from before the start: old news, like in poll()
+                conf = alert.get("confidence")
+                ok = isinstance(conf, (int, float)) and math.isfinite(conf)
+                self._marks.append((now, float(conf) if ok else None, bool(alert.get("simulated"))))
+        while self._marks and now - self._marks[0][0] > config.FALL_LINK_HISTORY_S:
+            self._marks.popleft()
 
     async def _on_fall(self, alert: dict[str, Any]) -> None:
         event_id = alert.get("id")
@@ -380,6 +400,8 @@ class FallLink:
             "warm": d.get("warmed_up"),
             "alarm": alert,
             "verlauf": [[round(t - now, 2), round(c, 3)] for t, c in self._history],
+            "alarm_marken": [[round(t - now, 2), None if c is None else round(c, 3), test]
+                             for t, c, test in self._marks],
             "ereignisse": list(self.events),
         }
 

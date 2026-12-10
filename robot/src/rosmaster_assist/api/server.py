@@ -70,7 +70,7 @@ from ..navigation.explorer import MAP
 from ..navigation.map_localization import MapLocalization
 from ..navigation.mapping_drive import MappingDrive
 from ..navigation.obstacle_memory import ObstacleMemory
-from ..navigation.path_planning import BackgroundPlanner
+from ..navigation.path_planning import BackgroundPlanner, plan_path
 from ..navigation.scan_odometry import ScanOdometry
 from .map_control import MapControl
 from ..safety import CollisionGuard, DriveGuard, SafetyWatchdog
@@ -321,6 +321,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         person_source=lambda: healthbot.tracked_person or interaction.target_person,
         fov_deg=person_camera.fov_deg if person_camera is not None else None,
         hold_source=lambda: healthbot.camera_still,
+        face_source=lambda: healthbot.tracked_person is not None,
     )
     # Gets the voice so it can stop listening while the robot itself speaks
     # (otherwise it would understand itself), and MUKKE: while music plays
@@ -342,7 +343,7 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         Homing(watchdog, odometry, localizer, localization=localization, planner=planner),
         lidar=lidar, pose=pose, voice=voice, speech=speech, mukke=mukke,
         report=hub.broadcast, on_finished=test_runs.save_health_record,
-        wide_pose=wide_pose,
+        wide_pose=wide_pose, depth=depth,
     )
     condition_view = ConditionView(pose, people, healthbot)
     # scenes (lying person) only exist in the simulation: pose and mock lidar
@@ -1680,6 +1681,22 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         near = math.hypot(person[0] - room["x"], person[1] - room["y"])
         return room["name"] if near <= config.TELEGRAM_HELP_ROOM_RADIUS_M else None
 
+    def _help_way(occ_map, start, person) -> list[list[float]] | None:
+        if not config.TELEGRAM_HELP_MAP_WAY or start is None or person is None:
+            return None
+        try:
+            path = plan_path(occ_map, (start[0], start[1]), (person[0], person[1]),
+                             snap_m=config.TELEGRAM_HELP_WAY_SNAP_M)
+        except Exception:  # the map goes out without the way
+            log.exception("Healthbot help map: no way planned")
+            return None
+        if path is None:
+            return None
+        return [[start[0], start[1]]] + [[x, y] for x, y in path.points]
+
+    def _way_length(way: list[list[float]]) -> float:
+        return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(way, way[1:]))
+
     async def _healthbot_help(info: dict[str, Any]) -> None:
         """Telegram report when the healthbot finds a person in need: text, then map."""
         person = info.get("person")
@@ -1712,11 +1729,17 @@ def create_app(driver: DriveBase, use_mock_camera: bool = False) -> FastAPI:
         occ_map = localization.occ_map
         if occ_map is None or telegram.notifications_paused():
             return
+        start = localization.start
         try:
+            # the way from the start of the map (usually the door) to the
+            # person, so whoever comes to help finds them
+            way = await asyncio.to_thread(_help_way, occ_map, start, person)
             png = await asyncio.to_thread(
-                render_map_png, occ_map, localization.pose(), None, localization.start, person)
+                render_map_png, occ_map, localization.pose(), way, start, person)
             caption = (f"Person{' in ' + room if room else ''} (rot), Roboter (blau)"
                        if person is not None else "Position der Person unbekannt, Roboter (blau)")
+            if way:
+                caption += f", Weg vom Start (grün): etwa {_way_length(way):.0f} m"
             await asyncio.to_thread(telegram.send_photo, png, "image/png", caption=caption)
         except telegram.TelegramError as exc:
             log.warning("Healthbot help map not sent: %s", exc)

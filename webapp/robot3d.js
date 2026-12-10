@@ -620,6 +620,16 @@ function tube(g, points, radius, color) {
   }
 }
 
+// flat ring in the local x-y plane, glowing; used for the sound waves
+function ring(g, radius, width, color, glow = 1.0, segments = 40) {
+  const ri = radius - width / 2, ro = radius + width / 2;
+  for (let i = 0; i < segments; i++) {
+    const a0 = (i / segments) * Math.PI * 2, a1 = ((i + 1) / segments) * Math.PI * 2;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+    g.quad([c0 * ri, s0 * ri, 0], [c0 * ro, s0 * ro, 0], [c1 * ro, s1 * ro, 0], [c1 * ri, s1 * ri, 0], color, glow);
+  }
+}
+
 // builds the robot; returns the node plus handles for animation
 // layout after the photos in media/bilder: three green plates, orbbec low at
 // the front, pi with the white c270 mount at the front, lidar on two tiers of
@@ -648,7 +658,8 @@ function buildRobot(scene) {
   body.box(0, 0.1005, 0.1, 0.25, 0.002, 0.003, COLORS.accent, 0.6);
   body.box(0, -0.1005, 0.1, 0.25, 0.002, 0.003, COLORS.accent, 0.6);
   // orbbec astra: long black bar low at the front, on the lower plate
-  body.box(0.115, 0, 0.122, 0.03, 0.165, 0.038, "#121418", 0, { front: "#0b0c0f" });
+  body.box(0.115, 0, 0.122, 0.03, 0.13, 0.038, "#121418", 0, { front: "#0b0c0f" });
+  for (const sy of [0.065, -0.065]) body.cylinder("x", 0.115, sy, 0.122, 0.019, 0.03, 18, "#121418", "#0b0c0f");
   body.cylinder("x", 0.1305, 0.05, 0.124, 0.007, 0.002, 14, "#050506", [0.55, 0.15, 0.2], 0.5);
   body.cylinder("x", 0.1305, 0.012, 0.124, 0.006, 0.002, 14, "#050506", [0.2, 0.4, 0.9], 0.6);
   body.cylinder("x", 0.1305, -0.045, 0.124, 0.007, 0.002, 14, "#050506", "#1a1c22");
@@ -675,8 +686,8 @@ function buildRobot(scene) {
   body.box(0.071, 0.012, 0.24, 0.004, 0.022, 0.03, "#15171b");
 
   // round black speaker in the middle
-  body.cylinder("y", -0.012, 0.03, 0.205, 0.03, 0.04, 22, "#17191d", "#22252b");
-  for (let i = 0; i < 3; i++) body.cylinder("y", -0.012, 0.0505 + i * 0.0001, 0.205, 0.024 - i * 0.007, 0.0005, 18, "#2c3037");
+  body.cylinder("y", -0.012, 0.03, 0.207, 0.034, 0.04, 26, "#17191d", "#22252b");
+  for (let i = 0; i < 3; i++) body.cylinder("y", -0.012, 0.0505 + i * 0.0001, 0.207, 0.028 - i * 0.008, 0.0005, 22, "#2c3037");
 
   // rear tower: expansion board, black acrylic plate, then the lidar
   for (const sx of [-0.045, -0.135]) {
@@ -695,9 +706,13 @@ function buildRobot(scene) {
   body.box(-0.07, 0.01, 0.261, 0.003, 0.003, 0.002, [0.3, 1, 0.4], 1.0);
 
   // gooseneck microphone on the right side toward the rear
-  tube(body, [[-0.06, -0.05, 0.2], [-0.07, -0.085, 0.22], [-0.075, -0.115, 0.26], [-0.07, -0.13, 0.3], [-0.06, -0.135, 0.33]], 0.0035, "#16181c");
-  body.cylinder("z", -0.06, -0.135, 0.345, 0.008, 0.032, 14, "#121417", "#1e2126");
-  body.cylinder("z", -0.06, -0.135, 0.328, 0.0085, 0.003, 14, [0.4, 0.4, 1.0], [0.4, 0.4, 1.0], 0.8);
+  tube(body, [[-0.06, -0.05, 0.2], [-0.07, -0.085, 0.22], [-0.075, -0.11, 0.25], [-0.068, -0.125, 0.285]], 0.004, "#16181c");
+  body.cylinder("z", -0.068, -0.125, 0.315, 0.0085, 0.06, 16, "#121417", "#1e2126");
+  body.cylinder("z", -0.068, -0.125, 0.292, 0.0095, 0.004, 16, [0.3, 0.4, 1.0], [0.3, 0.4, 1.0], 0.9);
+  // ball head as stacked discs, with the grille slits
+  [[0.009, 0.343], [0.0125, 0.349], [0.0135, 0.357], [0.0125, 0.365], [0.009, 0.371]].forEach(([r, z]) => {
+    body.cylinder("z", -0.068, -0.125, z, r, 0.0065, 16, "#1b1d21", "#24272c");
+  });
   // xt60 lead on the right
   tube(body, [[-0.02, -0.07, 0.12], [-0.03, -0.12, 0.14], [-0.05, -0.15, 0.17]], 0.0025, "#c42a2a");
   body.box(-0.05, -0.152, 0.175, 0.012, 0.016, 0.012, "#e6b82a");
@@ -707,9 +722,12 @@ function buildRobot(scene) {
 
   // logitech c270 on top of the white mount, tilts with the servo
   const camGeo = new Geometry();
-  camGeo.box(0, 0, 0, 0.026, 0.072, 0.03, "#2b2e33", 0, { front: "#15171b" });
-  camGeo.cylinder("x", 0.0135, -0.012, 0, 0.0075, 0.002, 14, "#050506", [0.2, 0.3, 0.6], 0.6);
-  camGeo.box(0.0135, 0.022, 0, 0.001, 0.003, 0.003, [0.2, 1, 0.4], 1.0);
+  camGeo.box(0.004, 0, 0.006, 0.024, 0.05, 0.03, "#3a3e45", 0, { front: "#22252a" });
+  for (const sy of [0.025, -0.025]) camGeo.cylinder("x", 0.004, sy, 0.006, 0.015, 0.024, 18, "#3a3e45", "#22252a");
+  camGeo.cylinder("x", 0.0165, -0.012, 0.006, 0.0085, 0.002, 16, "#050506", [0.2, 0.3, 0.6], 0.6);
+  camGeo.box(0.0165, -0.026, 0.006, 0.001, 0.003, 0.003, [0.2, 1, 0.4], 1.0);
+  // clip that holds it on the mount
+  camGeo.box(-0.012, 0, -0.008, 0.012, 0.03, 0.022, "#22252a");
   const camTilt = root.add(new Node3D(scene.createMesh(camGeo)));
 
   // rplidar a1: base plate with the motor below, spinning head on top
@@ -719,12 +737,21 @@ function buildRobot(scene) {
   lidarBase.cylinder("z", -0.09, 0, 0.337, 0.036, 0.006, 28, "#2a2e35");
   root.add(new Node3D(scene.createMesh(lidarBase)));
   const head = new Geometry();
-  head.cylinder("z", 0, 0, 0, 0.037, 0.028, 32, "#17191d", "#22252b");
-  head.cylinder("z", 0, 0, -0.008, 0.0375, 0.002, 32, "#2a2e35");
-  head.box(0.036, 0.012, 0.002, 0.004, 0.012, 0.012, COLORS.red, 1.2);
-  head.box(0.036, -0.014, 0.002, 0.004, 0.012, 0.012, "#050506");
+  head.cylinder("z", 0, 0, 0, 0.037, 0.038, 36, "#17191d", "#22252b");
+  head.cylinder("z", 0, 0, -0.012, 0.0378, 0.003, 36, "#2a2e35");
+  head.cylinder("z", 0, 0, 0.0192, 0.02, 0.001, 28, "#24272d");
+  head.box(0.036, 0.012, 0.004, 0.004, 0.012, 0.012, COLORS.red, 1.2);
+  head.box(0.036, -0.014, 0.004, 0.004, 0.012, 0.012, "#050506");
   const lidarHead = root.add(new Node3D(scene.createMesh(head)));
-  const lidarPos = M4.translation(-0.09, 0, 0.354);
+  const lidarPos = M4.translation(-0.09, 0, 0.359);
+
+  // sound waves for the hardware slide: out of the speaker, into the microphone
+  const waveGeo = new Geometry();
+  ring(waveGeo, 1, 0.06, COLORS.accent, 1.0);
+  const waveMesh = scene.createMesh(waveGeo);
+  const speakerWaves = [0, 1, 2].map(() => root.add(new Node3D(waveMesh)));
+  const micWaves = [0, 1, 2].map(() => root.add(new Node3D(waveMesh)));
+  [...speakerWaves, ...micWaves].forEach((n) => { n.visible = false; });
 
   // wheels: front left, front right, rear left, rear right
   const wheels = [];
@@ -734,7 +761,8 @@ function buildRobot(scene) {
     wheels.push({ node, x: sx * R.wheelX, y: sy * R.wheelY, angle: 0 });
   }
 
-  const state = { lidarAngle: 0, tilt: 0, tiltTarget: 0 };
+  const state = { lidarAngle: 0, tilt: 0, tiltTarget: 0, wave: 0 };
+  const effects = { speaker: false, mic: false };
 
   // advance animation by dt seconds for the robot velocity (vx, vy, omega)
   function animate(dt, vx = 0, vy = 0, omega = 0, lidarSpin = 5.5, tiltDeg = null) {
@@ -749,21 +777,42 @@ function buildRobot(scene) {
     if (tiltDeg != null) state.tiltTarget = (tiltDeg * Math.PI) / 180;
     state.tilt += (state.tiltTarget - state.tilt) * Math.min(1, dt * 4);
     camTilt.local = M4.multiply(M4.translation(0.06, 0, 0.268), M4.rotation(0, 1, 0, -state.tilt));
+    state.wave += dt * 0.8;
+    speakerWaves.forEach((n, k) => {
+      n.visible = effects.speaker;
+      if (!n.visible) return;
+      // rings leave the speaker face to the left and grow
+      const p = (state.wave + k / 3) % 1, s = 0.03 + p * 0.045;
+      n.local = M4.multiply(M4.translation(-0.012, 0.055 + p * 0.07, 0.207), M4.multiply(M4.rotation(1, 0, 0, Math.PI / 2), M4.scaling(s, s, s)));
+    });
+    micWaves.forEach((n, k) => {
+      n.visible = effects.mic;
+      if (!n.visible) return;
+      // rings close in on the microphone head
+      const p = (state.wave + k / 3) % 1, s = 0.075 - p * 0.058;
+      n.local = M4.multiply(M4.translation(-0.068, -0.125, 0.357), M4.scaling(s, s, s));
+    });
   }
   animate(0);
 
   // anchor points for labels on the hardware slide
   const anchors = {
-    lidar: [-0.09, 0, 0.37],
+    lidar: [-0.09, 0, 0.38],
     depth: [0.13, 0.04, 0.13],
     camera: [0.07, -0.03, 0.285],
     pi: [0.06, 0.03, 0.19],
     wheel: [0.085, 0.125, 0.06],
     battery: [-0.03, -0.04, 0.045],
     speaker: [-0.012, 0.05, 0.215],
+    mic: [-0.068, -0.125, 0.36],
   };
 
-  return { node: root, animate, anchors };
+  // highlight a part on the hardware slide: "speaker" or "mic"
+  function setEffect(name, on) {
+    if (name in effects) effects[name] = !!on;
+  }
+
+  return { node: root, animate, anchors, setEffect };
 }
 
 // flat arrow on the floor pointing along +x, length 1, scaled by the caller

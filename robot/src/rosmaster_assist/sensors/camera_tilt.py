@@ -11,7 +11,8 @@ cut off. A servo on the expansion board tilts the camera.
   ``schritt``); switches auto off.
 - **Auto.** While pose detection runs (interaction, following) it keeps the
   head of the person in question at ``CAMERA_TILT_HEAD_Y`` of the image
-  height. The pose arrives with delay, so the correction starts from the
+  height; while ``face_source()`` is true (healthbot check) the face goes
+  to the middle instead, ``CAMERA_TILT_FACE_Y``. The pose arrives with delay, so the correction starts from the
   tilt the camera had when the image was taken, not from the current one;
   otherwise it would correct the same error several times and overshoot.
   Nobody in view for ``CAMERA_TILT_RETURN_S``: back slowly to the home tilt.
@@ -81,11 +82,13 @@ class CameraTilt:
         person_source: Callable[[], dict | None] | None = None,
         fov_deg: float | None = None,
         hold_source: Callable[[], bool] | None = None,
+        face_source: Callable[[], bool] | None = None,
     ) -> None:
         self._driver = driver
         # the person whose head is kept in the frame, or None
         self._person_source = person_source
         self._hold_source = hold_source
+        self._face_source = face_source
         self._vfov = vertical_fov(fov_deg if fov_deg else config.CAMERA_FOV_DEG)
         self.auto = bool(config.CAMERA_TILT_AUTO)
         home = _clamp(config.CAMERA_TILT_HOME_DEG)
@@ -182,12 +185,21 @@ class CameraTilt:
         y = head_y(person)
         if y is None:
             return
-        error = y - config.CAMERA_TILT_HEAD_Y
+        error = y - self._head_target()
         if abs(error) < config.CAMERA_TILT_DEADBAND:
             return
         base = self._tilt_at(image_time) if image_time is not None else self._angle
         # image y points down: a head too high (error < 0) needs tilting up
         self._target = _clamp(base - error * self._vfov * config.CAMERA_TILT_GAIN)
+
+    def _head_target(self) -> float:
+        """Where the head belongs in the image: the middle for the health
+        check, otherwise higher with room for raised arms."""
+        try:
+            face = bool(self._face_source()) if self._face_source is not None else False
+        except Exception:  # a broken source must not stop the tilt
+            face = False
+        return config.CAMERA_TILT_FACE_Y if face else config.CAMERA_TILT_HEAD_Y
 
     def _tilt_at(self, t: float) -> float:
         """Commanded tilt at time ``t`` (the servo follows within a few ms)."""
