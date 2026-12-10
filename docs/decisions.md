@@ -772,6 +772,16 @@ residual). Measured causes and changes:
 - *Off by default:* `LIVE_MAP_START_PAUSED`: after a server start the loaded
   main map is only used for localization until „Weiter mappen“ is switched
   on. Users extend the map deliberately instead of on every drive.
+- *No seeing through known walls (10.12.):* with „Weiter mappen“ on, free
+  fans appeared behind a real wall (white rays without a black end: points
+  beyond the wall, written as free space only). A ray now stops at the first
+  wall that was established at session start (`_base`); a point more than
+  `LIVE_MAP_SEE_THROUGH_M` (0.25 m) behind it is no hit, and a scan with more
+  than `LIVE_MAP_SEE_THROUGH_MAX_SHARE` (15 %) of such points is not written
+  (the pose is off). Walls seen only in this session do not block, so a
+  person who stood somewhere is still erased. Cost: a door that was closed in
+  earlier sessions cannot be opened by looking through it, only by driving
+  through it (footprint clearing, see above).
 
 ## E15 — Test results on a separate git branch `testdaten`
 
@@ -947,13 +957,3 @@ the robot needs to talk freely (then streaming matters more than the cache).
 - *Anstupsen removed:* nudging the person on the floor did not work
   reliably and a robot pushing a person is hard to make safe. After the
   question without an answer the robot now goes straight to getting help.
-- *No seeing through known walls (10.12.):* with „Weiter mappen“ on, free
-  fans appeared behind a real wall (white rays without a black end: points
-  beyond the wall, written as free space only). A ray now stops at the first
-  wall that was established at session start (`_base`); a point more than
-  `LIVE_MAP_SEE_THROUGH_M` (0.25 m) behind it is no hit, and a scan with more
-  than `LIVE_MAP_SEE_THROUGH_MAX_SHARE` (15 %) of such points is not written
-  (the pose is off). Walls seen only in this session do not block, so a
-  person who stood somewhere is still erased. Cost: a door that was closed in
-  earlier sessions cannot be opened by looking through it, only by driving
-  through it (footprint clearing, see above).
