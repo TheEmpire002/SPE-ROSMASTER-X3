@@ -174,14 +174,26 @@ class MapControl:
     def start(self, resume: bool = False) -> str | None:
         if self.active:
             return None
-        if not self._manager.active:
-            return ("Erst das Mapping starten: Die Kartierfahrt lenkt mit der "
-                    "Lidar-Odometrie, und die läuft nur beim Kartieren.")
+        # the drive steers with the lidar odometry and fills localization.occ_map:
+        # slam provides both, and so does always-on mapping (E14)
+        live = (not self._manager.active and self._growing
+                and self._scan_odometry is not None and self._scan_odometry.running)
+        if not self._manager.active and not live:
+            if self._founding:
+                # a new map is founded from still scans, driving would spoil them
+                return "Neue Karte: erst kurz stillhalten, bis sie begonnen hat"
+            if self._slam_result:
+                return "Erst die SLAM-Karte übernehmen oder verwerfen"
+            return ("Die Kartierfahrt braucht die Dauerkartierung (oder SLAM): "
+                    "sie lenkt mit der Lidar-Odometrie und trägt in die Karte ein.")
         if not self._explorer.available:
             return "Die Kartierfahrt geht nur mit Lidar."
         if not self._driver.connected:
             return "Keine Verbindung zum Antrieb."
         self._cancel_others("Kartierfahrt gestartet")
+        if live:
+            # a mapping drive with a paused map would drive for nothing
+            self._mapper.resume("nutzer")
         self._interrupted = None
         if not self._explorer.start(MAP, resume=resume):
             return "Die Kartierfahrt ließ sich nicht starten."

@@ -184,6 +184,11 @@
               <button id="livePause" type="button" disabled>❚❚ Pausieren</button>
               <button id="neueKarte" class="stop" type="button" disabled>Neue Karte beginnen</button>
             </div>
+            <div style="margin-top:9px">
+              <button id="fahrtButton" class="secondary" type="button" disabled>Kartierfahrt starten</button>
+              <div class="fahrt idle" id="fahrtText">Kartierfahrt aus. Der Roboter fährt erst, wenn sie gestartet wird.</div>
+              <div class="help" style="margin-top:6px">Fährt selbst: einmal an den Wänden entlang, dann in Bahnen, danach zu jeder offenen Stelle (Tür, Flur), bis die Karte vollständig ist. Jede Eingabe von Hand stoppt ihn.</div>
+            </div>
           </div>
 
           <div class="full">
@@ -270,11 +275,6 @@
                   <button id="slamUebernehmen" class="primary" type="button">Als Hauptkarte übernehmen</button>
                   <button id="slamVerwerfen" class="stop" type="button">Verwerfen</button>
                 </div>
-              </div>
-
-              <div>
-                <button id="fahrtButton" class="secondary" type="button" disabled>Kartierfahrt starten</button>
-                <div class="fahrt idle" id="fahrtText">Kartierfahrt aus. Der Roboter fährt erst, wenn sie gestartet wird.</div>
               </div>
 
               <div class="hinweis idle" id="hinweis">Mapping ist gestoppt.</div>
@@ -379,6 +379,8 @@
       let problemShown = false;
       let mappingActive = false;
       let driveActive = false;
+      // always-on mapping has a map and tracks: the mapping drive may start without slam
+      let liveDriveOk = false;
       // Pose in the map, current drive, trail, frontiers (packet "ortung").
       let localization = null;
       // What a tap on the map means: null, 'ziel' or 'pose'.
@@ -395,7 +397,7 @@
         const button = $('fahrtButton');
         button.textContent = driveActive ? '■ Kartierfahrt anhalten' : 'Kartierfahrt starten';
         button.classList.toggle('stop', driveActive);
-        button.disabled = !driveActive && !mappingActive;
+        button.disabled = !driveActive && !mappingActive && !liveDriveOk;
         let text;
         if (driveActive) {
           text = (f.text || 'fährt') + (f.dauer_s != null ? ` · ${f.dauer_s} s` : '')
@@ -463,7 +465,7 @@
         // Map from an earlier run (e.g. in a second tab)? Discard it.
         if (mapPayload && s.started_at && (mapPayload.received_at || 0) < s.started_at) clearMap();
         if (s.fahrt) setDriveState(s.fahrt);
-        $('fahrtButton').disabled = !driveActive && !mappingActive;
+        $('fahrtButton').disabled = !driveActive && !mappingActive && !liveDriveOk;
         $('saveButton').disabled = !s.map_available;
 
         if (s.hinweis) {
@@ -1129,6 +1131,9 @@
         const overlay = $('liveOverlay');
         $('livePause').disabled = !k || k.zustand === 'aus';
         $('neueKarte').disabled = !k || mappingActive;
+        // the server checks the details (map loaded, lidar odometry), this only greys out
+        liveDriveOk = !!k && !mappingActive && !k.slam_karte && !['aus', 'start'].includes(k.zustand);
+        $('fahrtButton').disabled = !driveActive && !mappingActive && !liveDriveOk;
         const choose = !!(k && k.slam_karte);
         if (choose && $('slamWahl').hidden) $('erstBox').open = true;
         $('slamWahl').hidden = !choose;
@@ -1448,7 +1453,7 @@
         } else {
           await startMappingDrive();
         }
-        $('fahrtButton').disabled = !driveActive && !mappingActive;
+        $('fahrtButton').disabled = !driveActive && !mappingActive && !liveDriveOk;
       });
 
       $('zielModus').addEventListener('click', () => setMode('ziel'));
