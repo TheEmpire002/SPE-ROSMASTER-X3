@@ -207,9 +207,18 @@ the lidar driver accordingly.
 starts. If it is connected to the Pi through an unpowered USB hub, dropouts
 can occur. When in doubt, connect it directly to the Pi.
 
-**Library.** For pure Python, `rplidar-roboticia` is an option (a fork of
-the no longer maintained `rplidar`). Not yet chosen; see the open points
-in `robot/src/rosmaster_assist/sensors/__init__.py`.
+**Library and scan mode (10.12.).** We use `rplidar-roboticia` 0.9.5. Its
+default „normal“ mode is the old standard mode with about 2000 samples/s;
+at the 6.8 revolutions/s measured on the robot only ~90 points per
+revolution arrived (samples without echo are dropped). Under ROS
+(`sllidar`) the same A1 ran in „Sensitivity“ mode at 8 kHz (sensor check
+28.10.), which this library does not offer. Now `LIDAR_SCAN_TYPE =
+"express"` (about 4000 samples/s); if the lidar never delivers a revolution
+in express mode, the driver falls back to normal mode. `/lidar/status`
+shows the mode in `modus`. A damaged express packet (e.g. after the
+library flushed its input buffer, `LIDAR_MAX_BUFFER_BYTES`) only restarts
+the data stream, not the motor: the motor start-up current is a known USB
+reset trigger.
 
 ## Camera
 

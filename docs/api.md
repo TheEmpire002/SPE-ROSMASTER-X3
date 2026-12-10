@@ -838,6 +838,7 @@ xy = [(m * math.cos(math.radians(g)), m * math.sin(math.radians(g))) for g, m in
   "letzte_runde_vor_s": 0.1,
   "letzter_fehler": null,
   "neu_verbunden": 0,
+  "modus": "express",
   "ortung": {
     "lidar_vorhanden": true,
     "referenz_aufgenommen": true,

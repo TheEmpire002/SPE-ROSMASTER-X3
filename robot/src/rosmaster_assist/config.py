@@ -179,6 +179,12 @@ LIDAR_ENABLED = True
 # expansion board is on the same bus and the numbers can swap.
 LIDAR_PORT = "/dev/rplidar"
 LIDAR_BAUDRATE = 115200
+# scan mode of the rplidar library: "express" (~4000 samples/s on the a1) or
+# "normal" (~2000); express falls back to normal if the lidar refuses it
+LIDAR_SCAN_TYPE = "express"
+# the library drops its input buffer beyond this many bytes (default 3000 =
+# 0.3 s of express data, it flushed every ~30 s already in normal mode)
+LIDAR_MAX_BUFFER_BYTES = 12000
 
 # Mounting orientation: by how many degrees the lidar's 0° direction deviates
 # from "front" (camera). On the X3 it is mounted rotated by 90° -- without

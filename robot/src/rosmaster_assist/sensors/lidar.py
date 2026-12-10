@@ -140,6 +140,9 @@ class RPLidar(LidarBase):
         self._port = port or config.LIDAR_PORT
         self._lidar = None
         self._scans = None
+        # express gives about twice the points; falls back to normal if the lidar refuses it
+        self.scan_type = config.LIDAR_SCAN_TYPE
+        self._delivered = False
 
     def _open(self) -> None:
         try:
@@ -197,9 +200,23 @@ class RPLidar(LidarBase):
             raise RuntimeError(f"Lidar meldet Fehler: {state}")
 
         # iter_scans delivers complete revolutions instead of single points.
-        # Keep min_len low: at 5.5 revolutions/s ~180 points per revolution
-        # are normal, and too high a value means it never gets going.
-        self._scans = self._lidar.iter_scans(min_len=60)
+        # Keep min_len low: too high a value means it never gets going.
+        # normal mode measured only ~90 points per revolution on the robot
+        # (2000 samples/s at 6.8 rev/s, many without echo); express doubles the rate
+        self._delivered = False
+        self._scans = self._lidar.iter_scans(
+            scan_type=self.scan_type, max_buf_meas=config.LIDAR_MAX_BUFFER_BYTES, min_len=60)
+        log.info("Lidar scanning in %s mode", self.scan_type)
+
+    def _restart_stream(self) -> None:
+        """New scan stream on the open device, the motor keeps running."""
+        self._lidar.stop()
+        time.sleep(0.05)
+        clear = getattr(self._lidar, "clean_input", None) or getattr(self._lidar, "clear_input", None)
+        if clear is not None:
+            clear()
+        self._scans = self._lidar.iter_scans(
+            scan_type=self.scan_type, max_buf_meas=config.LIDAR_MAX_BUFFER_BYTES, min_len=60)
 
     def _close(self) -> None:
         if self._lidar is None:
@@ -218,7 +235,25 @@ class RPLidar(LidarBase):
         if self._scans is None:
             return None
 
-        raw = next(self._scans)  # list of (quality, angle in degrees, distance in mm)
+        try:
+            raw = next(self._scans)  # list of (quality, angle in degrees, distance in mm)
+        except Exception as exc:
+            if isinstance(exc, ValueError) and self._delivered:
+                # a damaged express packet (e.g. after the library flushed its buffer
+                # mid-packet): restart only the data stream -- a full reopen stops
+                # and restarts the motor, and its start-up current caused usb resets.
+                # it has to deliver again before the next restart, else: reopen
+                log.warning("Lidar sent a damaged packet -- restarting the scan stream")
+                self._restart_stream()
+                self._delivered = False
+                return None
+            if self.scan_type != "normal" and not self._delivered:
+                # never got a revolution in this mode: the reopen uses normal mode
+                log.warning("Lidar gives nothing in %s mode -- falling back to normal mode",
+                            self.scan_type)
+                self.scan_type = "normal"
+            raise
+        self._delivered = True
         angle, ranges = [], []
         for _quality, deg, mm in raw:
             meter = mm / 1000.0
@@ -434,6 +469,7 @@ class LidarService:
             "letzte_runde_vor_s": round(time.monotonic() - scan.timestamp, 1) if scan else None,
             "letzter_fehler": error,
             "neu_verbunden": self._reconnects,
+            "modus": getattr(self._lidar, "scan_type", None),
         }
 
     def start(self) -> None:
